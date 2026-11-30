@@ -512,8 +512,8 @@ fun SetupWizardBottomSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(top = 12.dp, bottom = 24.dp),
+                .padding(horizontal = 20.dp)
+                .padding(top = 12.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Box(
@@ -789,8 +789,8 @@ private fun TouchCalibrationStepCard(
     val cardAlpha = if (channelConnected) 1f else 0.62f
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = cs.surfaceContainer,
+        shape = RoundedCornerShape(20.dp),
+        color = cs.surfaceContainerHigh,
         modifier = Modifier.alpha(cardAlpha)
     ) {
         Column(
@@ -930,8 +930,8 @@ private fun WizardStepCard(
     onAction: () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
         Row(
             modifier = Modifier

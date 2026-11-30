@@ -106,7 +106,7 @@ fun LabTab(
 
             ExpressiveCard {
                 Column(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Text(
@@ -280,7 +280,7 @@ fun LabTab(
 
         ExpressiveCard(
             modifier = Modifier
-                .clip(RoundedCornerShape(28.dp))
+                .clip(RoundedCornerShape(24.dp))
                 .clickable(enabled = !state.proModeEnabled) {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     val next = versionTapCount + 1
@@ -557,7 +557,7 @@ private fun ProHardwareConsoleCard(
         border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.28f))
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
@@ -594,7 +594,7 @@ private fun ProHardwareConsoleCard(
             }
 
             Surface(
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(18.dp),
                 color = cs.surfaceContainer,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -727,7 +727,7 @@ private fun ProRpcBridgeCard(
         border = BorderStroke(1.dp, cs.tertiary.copy(alpha = 0.30f))
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
@@ -758,7 +758,7 @@ private fun ProRpcBridgeCard(
             }
 
             Surface(
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = cs.surfaceContainer,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -810,7 +810,7 @@ private fun ProRpcBridgeCard(
                     fontWeight = FontWeight.SemiBold
                 )
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
                     color = cs.surfaceContainer,
                     modifier = Modifier.fillMaxWidth()
                 ) {

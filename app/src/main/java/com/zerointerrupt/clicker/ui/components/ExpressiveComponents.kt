@@ -459,7 +459,7 @@ fun ExpressiveSlider(
 fun ExpressiveCard(
     modifier: Modifier = Modifier,
     containerColor: Color? = null,
-    cornerRadius: Dp = 28.dp,
+    cornerRadius: Dp = 24.dp,
     tonalElevation: Dp = 0.dp,
     shadowElevation: Dp = 0.dp,
     border: BorderStroke? = null,

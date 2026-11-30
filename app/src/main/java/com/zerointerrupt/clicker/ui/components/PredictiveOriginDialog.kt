@@ -12,17 +12,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
@@ -52,9 +50,11 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp as dpLerp
@@ -62,9 +62,11 @@ import androidx.compose.ui.util.lerp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 private val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.70f, 0.10f, 1.0f)
-private val ReturnToOriginEasing = CubicBezierEasing(0.30f, 0.0f, 0.12f, 1.0f)
+private val ContainerReturnEasing = CubicBezierEasing(0.28f, 0.0f, 0.10f, 1.0f)
 
 enum class PopupPresentation {
     DIALOG,
@@ -129,8 +131,8 @@ val LocalPopupDismiss = compositionLocalOf<(() -> Unit)?> { null }
 
 /**
  * Wraps the entire app root so every in-app popup renders edge-to-edge above Scaffold & NavigationBar,
- * receives native Android PredictiveBackHandler events directly from the Activity, and can smoothly
- * morph/collapse back to the exact screen Rect of the triggering widget.
+ * receives native Android PredictiveBackHandler events directly from the Activity, and morphs via
+ * true clip-bounds Material Container Transform from/to the exact screen Rect of the triggering widget.
  */
 @Composable
 fun PopupOverlayContainer(
@@ -178,13 +180,6 @@ fun PopupOverlayContainer(
     }
 }
 
-/**
- * Modifier helper to capture a widget's exact root coordinates as a popup origin anchor.
- */
-@Composable
-fun rememberOriginRectHolder(): androidx.compose.runtime.MutableState<Rect?> =
-    remember { mutableStateOf(null) }
-
 fun Modifier.captureOriginRect(onCaptured: (Rect) -> Unit): Modifier =
     onGloballyPositioned { coords ->
         if (coords.isAttached) {
@@ -193,10 +188,8 @@ fun Modifier.captureOriginRect(onCaptured: (Rect) -> Unit): Modifier =
     }
 
 /**
- * Drop-in Material 3 Expressive popup dialog with:
- * - Native Android Predictive Back gesture tracking (live shrink, edge-away slide, touch-Y follow,
- *   corner expansion, scrim reveal, spring cancel bounce-back)
- * - Smooth return-to-origin Container Transform collapse on commit, scrim tap, cancel, or confirm.
+ * Material 3 Expressive popup dialog with native Predictive Back + true clip-bounds Container
+ * Transform expansion from and collapse back to its origin anchor (matching Android 15/16 Gmail).
  */
 @Composable
 fun PredictiveOriginDialog(
@@ -220,7 +213,7 @@ fun PredictiveOriginDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 22.dp, vertical = 20.dp),
+                .padding(horizontal = 24.dp, vertical = 22.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             if (title != null) {
@@ -253,10 +246,6 @@ fun PredictiveOriginDialog(
     }
 }
 
-/**
- * Generic Predictive Back + Return-to-Origin popup host supporting both centered dialogs and
- * bottom sheets inside the root PopupOverlayContainer.
- */
 @Composable
 fun PredictiveOriginCustomPopup(
     visible: Boolean,
@@ -296,7 +285,6 @@ fun PredictiveOriginCustomPopup(
         }
     }
 
-    // Keep live content & callback updated during recompositions while open
     val currentEntry = entry
     if (currentEntry != null && currentEntry in host.entries) {
         currentEntry.content = { req -> latestContent(req) }
@@ -311,6 +299,13 @@ fun PredictiveOriginCustomPopup(
     }
 }
 
+private fun lerpRect(start: Rect, end: Rect, fraction: Float): Rect = Rect(
+    left = lerp(start.left, end.left, fraction),
+    top = lerp(start.top, end.top, fraction),
+    right = lerp(start.right, end.right, fraction),
+    bottom = lerp(start.bottom, end.bottom, fraction)
+)
+
 @Composable
 private fun PredictiveOriginOverlayItem(
     entry: PopupOverlayEntry,
@@ -321,39 +316,49 @@ private fun PredictiveOriginOverlayItem(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
 
-    // 0f = at origin anchor (collapsed), 1f = fully opened at resting position
     val openProgress = remember { Animatable(0f) }
-    // Live predictive-back gesture state (0f..1f)
     val backProgress = remember { Animatable(0f) }
     var backSwipeEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
     var backTouchDeltaY by remember { mutableFloatStateOf(0f) }
 
     var isClosing by remember { mutableStateOf(false) }
-    var collapseStartScale by remember { mutableFloatStateOf(1f) }
-    var collapseStartTx by remember { mutableFloatStateOf(0f) }
-    var collapseStartTy by remember { mutableFloatStateOf(0f) }
+    var closeStartRect by remember { mutableStateOf<Rect?>(null) }
+    var closeStartScale by remember { mutableFloatStateOf(1f) }
+    var closeStartTopCorner by remember { mutableStateOf(entry.cornerRadius) }
+    var closeStartBottomCorner by remember { mutableStateOf(entry.cornerRadius) }
+    var closeStartScrim by remember { mutableFloatStateOf(0.38f) }
     val collapseProgress = remember { Animatable(0f) }
 
-    var restingCardRect by remember { mutableStateOf<Rect?>(null) }
-    var rootSizePx by remember { mutableStateOf(Rect.Zero) }
+    // Natural resting dimensions (captured on frame 0 and updated only at rest, never corrupted during morph!)
+    var naturalRestWidthPx by remember { mutableIntStateOf(0) }
+    var naturalRestHeightPx by remember { mutableIntStateOf(0) }
+    var naturalMaxHeightPx by remember { mutableIntStateOf(0) }
+
+    // Actual current on-screen rect/scale/corners so closing starts seamlessly from any mid-flight pose
+    var latestLiveRect by remember { mutableStateOf<Rect?>(null) }
+    var latestLiveScale by remember { mutableFloatStateOf(1f) }
+    var latestLiveTopCorner by remember { mutableStateOf(entry.cornerRadius) }
+    var latestLiveBottomCorner by remember { mutableStateOf(entry.cornerRadius) }
+    var latestLiveScrim by remember { mutableFloatStateOf(0.38f) }
+
+    val statusBarTopPx = WindowInsets.statusBars.getTop(density)
+    val navBarBottomPx = WindowInsets.navigationBars.getBottom(density)
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
 
     fun triggerAnimatedClose(invokeDismissCallback: Boolean) {
         if (isClosing) return
         isClosing = true
+        closeStartRect = latestLiveRect
+        closeStartScale = latestLiveScale
+        closeStartTopCorner = latestLiveTopCorner
+        closeStartBottomCorner = latestLiveBottomCorner
+        closeStartScrim = latestLiveScrim
+
         scope.launch {
-            val bp = FastOutSlowInEasing.transform(backProgress.value.coerceIn(0f, 1f))
-            val maxShiftPx = with(density) { 26.dp.toPx() }
-            val maxShiftYPx = with(density) { 34.dp.toPx() }
-            val dir = if (backSwipeEdge == BackEventCompat.EDGE_LEFT) 1f else -1f
-
-            collapseStartScale = lerp(1f, 0.84f, bp)
-            collapseStartTx = dir * maxShiftPx * bp
-            collapseStartTy = (backTouchDeltaY * 0.14f).coerceIn(-maxShiftYPx, maxShiftYPx) * bp
-
             collapseProgress.snapTo(0f)
             collapseProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 255, easing = ReturnToOriginEasing)
+                animationSpec = tween(durationMillis = 275, easing = ContainerReturnEasing)
             )
             if (invokeDismissCallback) {
                 entry.onDismissed()
@@ -362,13 +367,12 @@ private fun PredictiveOriginOverlayItem(
         }
     }
 
-    // Open animation on mount; if caller sets visible=false directly, animate collapse back to origin!
     LaunchedEffect(entry.visible) {
         if (entry.visible) {
             if (openProgress.value < 1f && !isClosing) {
                 openProgress.animateTo(
                     targetValue = 1f,
-                    animationSpec = tween(durationMillis = 275, easing = EmphasizedDecelerate)
+                    animationSpec = tween(durationMillis = 285, easing = EmphasizedDecelerate)
                 )
             }
         } else {
@@ -376,7 +380,6 @@ private fun PredictiveOriginOverlayItem(
         }
     }
 
-    // Native Android Predictive Back gesture handler (Video 2 f25-f75 & f85-f119)
     PredictiveBackHandler(enabled = !isClosing) { progressFlow ->
         var initialY: Float? = null
         try {
@@ -386,10 +389,10 @@ private fun PredictiveOriginOverlayItem(
                 backTouchDeltaY = event.touchY - (initialY ?: event.touchY)
                 backProgress.snapTo(event.progress.coerceIn(0f, 1f))
             }
-            // Committed back gesture -> collapse straight back into origin rect from current shrunken pose!
+            // Committed predictive back -> true clip-bounds morph straight back to originRect (Video 2 f113-f118)
             triggerAnimatedClose(invokeDismissCallback = true)
         } catch (_: CancellationException) {
-            // Cancelled back gesture -> spring bounce back smoothly to full size (Video 2 f60-f75)
+            // Cancelled predictive back -> spring bounce back cleanly to resting pose (Video 2 f60-f75)
             scope.launch {
                 backProgress.animateTo(
                     targetValue = 0f,
@@ -400,24 +403,79 @@ private fun PredictiveOriginOverlayItem(
         }
     }
 
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .onGloballyPositioned { coords ->
-                if (coords.isAttached) {
-                    rootSizePx = coords.boundsInRoot()
-                }
-            }
-    ) {
-        val bp = FastOutSlowInEasing.transform(backProgress.value.coerceIn(0f, 1f))
-        val op = openProgress.value.coerceIn(0f, 1f)
-        val cp = collapseProgress.value.coerceIn(0f, 1f)
+    val isBottomSheet = entry.presentation == PopupPresentation.BOTTOM_SHEET
+    val containerColor = if (isBottomSheet) cs.surfaceContainerLow else cs.surfaceContainerHigh
+    val effectiveOrigin = entry.originRect ?: fallbackTouchRect
 
-        val scrimAlpha = when {
-            isClosing -> lerp(lerp(0.38f, 0.12f, bp), 0f, (cp / 0.78f).coerceIn(0f, 1f))
-            else -> lerp(0.38f, 0.12f, bp) * op
+    val bp = FastOutSlowInEasing.transform(backProgress.value.coerceIn(0f, 1f))
+    val op = openProgress.value.coerceIn(0f, 1f)
+    val cp = collapseProgress.value.coerceIn(0f, 1f)
+
+    val scrimAlpha = when {
+        isClosing -> lerp(closeStartScrim, 0f, (cp / 0.65f).coerceIn(0f, 1f))
+        else -> lerp(0.36f, 0.11f, bp) * op
+    }
+    if (!isClosing) {
+        latestLiveScrim = scrimAlpha
+    }
+
+    val baseTopCorner = entry.cornerRadius
+    val baseBottomCorner = if (isBottomSheet) 0.dp else entry.cornerRadius
+    val originCornerDp = if (effectiveOrigin != null) {
+        with(density) { (min(effectiveOrigin.width, effectiveOrigin.height) * 0.36f).toDp() }
+            .coerceIn(14.dp, 24.dp)
+    } else {
+        22.dp
+    }
+
+    val curTopCorner: Dp
+    val curBottomCorner: Dp
+    val surfaceAlpha: Float
+    val innerContentAlpha: Float
+
+    when {
+        isClosing -> {
+            curTopCorner = dpLerp(closeStartTopCorner, originCornerDp, cp)
+            curBottomCorner = dpLerp(closeStartBottomCorner, originCornerDp, cp)
+            // Exact Video 2 f113-f118 rhythm:
+            // Inner content fades out cleanly first (f113->f115) with ZERO text squashing;
+            // then the clean solid morphing card fades smoothly as it lands flush on originRect (f115->f118).
+            innerContentAlpha = (1f - cp / 0.42f).coerceIn(0f, 1f)
+            surfaceAlpha = (1f - ((cp - 0.52f) / 0.48f).coerceIn(0f, 1f))
         }
+        op < 0.999f -> {
+            curTopCorner = dpLerp(originCornerDp, baseTopCorner, op)
+            curBottomCorner = dpLerp(originCornerDp, baseBottomCorner, op)
+            surfaceAlpha = (op / 0.22f).coerceIn(0f, 1f)
+            innerContentAlpha = ((op - 0.16f) / 0.56f).coerceIn(0f, 1f)
+        }
+        else -> {
+            curTopCorner = dpLerp(baseTopCorner, 30.dp, bp)
+            curBottomCorner = if (isBottomSheet) dpLerp(0.dp, 30.dp, bp) else dpLerp(baseBottomCorner, 30.dp, bp)
+            surfaceAlpha = 1f
+            innerContentAlpha = 1f
+        }
+    }
+    if (!isClosing) {
+        latestLiveTopCorner = curTopCorner
+        latestLiveBottomCorner = curBottomCorner
+    }
 
+    val cardShape = RoundedCornerShape(
+        topStart = curTopCorner,
+        topEnd = curTopCorner,
+        bottomStart = curBottomCorner,
+        bottomEnd = curBottomCorner
+    )
+
+    val maxShiftPx = with(density) { 24.dp.toPx() }
+    val maxShiftYPx = with(density) { 30.dp.toPx() }
+    val dialogHorizMarginPx = with(density) { 38.dp.roundToPx() }
+    val dialogVertMarginPx = with(density) { 24.dp.roundToPx() }
+    val dialogMaxWidthPx = with(density) { (if (isBottomSheet) 560.dp else 336.dp).roundToPx() }
+    val edgeDir = if (backSwipeEdge == BackEventCompat.EDGE_LEFT) 1f else -1f
+
+    Box(modifier = Modifier.fillMaxSize()) {
         // Dimmed backdrop scrim
         Box(
             modifier = Modifier
@@ -432,142 +490,239 @@ private fun PredictiveOriginOverlayItem(
                 }
         )
 
-        val isBottomSheet = entry.presentation == PopupPresentation.BOTTOM_SHEET
-        val alignment = if (isBottomSheet) Alignment.BottomCenter else Alignment.Center
-        val containerPadding = if (isBottomSheet) {
-            Modifier.statusBarsPadding()
-        } else {
-            Modifier
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = 20.dp, vertical = 20.dp)
+        val requestDismissAction: () -> Unit = {
+            triggerAnimatedClose(invokeDismissCallback = true)
         }
 
-        val effectiveOrigin = entry.originRect ?: fallbackTouchRect
-        val maxShiftPx = with(density) { 26.dp.toPx() }
-        val maxShiftYPx = with(density) { 34.dp.toPx() }
-        val edgeDir = if (backSwipeEdge == BackEventCompat.EDGE_LEFT) 1f else -1f
-
-        val baseTopCorner = entry.cornerRadius
-        val baseBottomCorner = if (isBottomSheet) 0.dp else entry.cornerRadius
-        val liveTopCorner = dpLerp(baseTopCorner, 32.dp, bp)
-        val liveBottomCorner = if (isBottomSheet) {
-            dpLerp(0.dp, 32.dp, max(bp, cp))
-        } else {
-            dpLerp(baseBottomCorner, 32.dp, bp)
-        }
-
-        val cardShape = RoundedCornerShape(
-            topStart = liveTopCorner,
-            topEnd = liveTopCorner,
-            bottomStart = liveBottomCorner,
-            bottomEnd = liveBottomCorner
-        )
-
-        // Compute scale & translation so open expands from originRect and close collapses straight back into originRect
-        var scaleXVal = 1f
-        var scaleYVal = 1f
-        var txVal = 0f
-        var tyVal = 0f
-        var surfaceAlpha = 1f
-        var innerContentAlpha = 1f
-
-        val rest = restingCardRect
-        if (isClosing) {
-            if (rest != null && effectiveOrigin != null && rest.width > 1f && rest.height > 1f) {
-                val targetScaleX = (effectiveOrigin.width / rest.width).coerceIn(0.14f, 0.92f)
-                val targetScaleY = (effectiveOrigin.height / rest.height).coerceIn(0.10f, 0.92f)
-                val deltaCenterX = effectiveOrigin.center.x - rest.center.x
-                val deltaCenterY = effectiveOrigin.center.y - rest.center.y
-
-                scaleXVal = lerp(collapseStartScale, targetScaleX, cp)
-                scaleYVal = lerp(collapseStartScale, targetScaleY, cp)
-                txVal = lerp(collapseStartTx, deltaCenterX, cp)
-                tyVal = lerp(collapseStartTy, deltaCenterY, cp)
-            } else {
-                val fallbackDropPx = with(density) { (if (isBottomSheet) 140.dp else 44.dp).toPx() }
-                scaleXVal = lerp(collapseStartScale, 0.72f, cp)
-                scaleYVal = lerp(collapseStartScale, 0.72f, cp)
-                txVal = lerp(collapseStartTx, 0f, cp)
-                tyVal = lerp(collapseStartTy, fallbackDropPx, cp)
-            }
-            // Exact Video 2 f114-f118 crossfade rhythm: inner content clears first, then morphing surface fades as it lands
-            innerContentAlpha = (1f - cp / 0.44f).coerceIn(0f, 1f)
-            surfaceAlpha = (1f - ((cp - 0.64f) / 0.36f).coerceIn(0f, 1f))
-        } else if (op < 0.999f) {
-            if (rest != null && effectiveOrigin != null && rest.width > 1f && rest.height > 1f) {
-                val startScaleX = (effectiveOrigin.width / rest.width).coerceIn(0.24f, 0.92f)
-                val startScaleY = (effectiveOrigin.height / rest.height).coerceIn(0.18f, 0.92f)
-                val startDx = (effectiveOrigin.center.x - rest.center.x) * 0.85f
-                val startDy = (effectiveOrigin.center.y - rest.center.y) * 0.85f
-
-                scaleXVal = lerp(startScaleX, 1f, op)
-                scaleYVal = lerp(startScaleY, 1f, op)
-                txVal = lerp(startDx, 0f, op)
-                tyVal = lerp(startDy, 0f, op)
-            } else {
-                val startY = with(density) { (if (isBottomSheet) 88.dp else 24.dp).toPx() }
-                scaleXVal = lerp(0.86f, 1f, op)
-                scaleYVal = lerp(0.86f, 1f, op)
-                txVal = 0f
-                tyVal = lerp(startY, 0f, op)
-            }
-            surfaceAlpha = (op / 0.24f).coerceIn(0f, 1f)
-            innerContentAlpha = ((op - 0.14f) / 0.56f).coerceIn(0f, 1f)
-        } else {
-            // Live Predictive Back tracking (Video 2 f30-f60 & f85-f110)
-            val s = lerp(1f, 0.84f, bp)
-            scaleXVal = s
-            scaleYVal = s
-            txVal = edgeDir * maxShiftPx * bp
-            tyVal = (backTouchDeltaY * 0.14f).coerceIn(-maxShiftYPx, maxShiftYPx) * bp
-            surfaceAlpha = 1f
-            innerContentAlpha = 1f
-        }
-
-        Box(
-            modifier = Modifier
-                .align(alignment)
-                .then(containerPadding)
-                .widthIn(max = if (isBottomSheet) 560.dp else 420.dp)
-                .fillMaxWidth()
-                .onGloballyPositioned { coords ->
-                    if (coords.isAttached && !isClosing) {
-                        restingCardRect = coords.boundsInRoot()
+        // True Material Container Transform Layout:
+        // Measures inner dialog content at its fixed natural resting size, then clips & morphs the
+        // outer rounded container's 4 edges (left, top, right, bottom) independently from/to originRect
+        // while keeping inner content strictly UNIFORMLY scaled (never squashed/stretched!).
+        Layout(
+            modifier = Modifier.fillMaxSize(),
+            content = {
+                // Child 0: Real morphing rounded container background + shadow + clip
+                Box(
+                    modifier = Modifier
+                        .graphicsLayer { alpha = surfaceAlpha }
+                        .shadow(
+                            elevation = if (isBottomSheet) 10.dp else 12.dp,
+                            shape = cardShape,
+                            clip = false
+                        )
+                        .clip(cardShape)
+                        .background(containerColor)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
+                ) {
+                    // Child content lives inside the real clipped rounded box so top/bottom/side edges
+                    // cleanly crop it during container morph just like Video 2 f114!
+                    Layout(
+                        content = {
+                            Box(
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                CompositionLocalProvider(LocalPopupDismiss provides requestDismissAction) {
+                                    entry.content(requestDismissAction)
+                                }
+                            }
+                        }
+                    ) { innerMeasurables, boxConstraints ->
+                        // Measure inner content at FIXED natural resting width & finite max height
+                        // so verticalScroll never sees Infinity and text never reflows during morph!
+                        val restW = naturalRestWidthPx.takeIf { it > 0 } ?: boxConstraints.maxWidth
+                        val finiteMaxH = naturalMaxHeightPx.takeIf { it > 0 } ?: boxConstraints.maxHeight.coerceAtLeast(1)
+                        val p = innerMeasurables[0].measure(
+                            Constraints(
+                                minWidth = restW,
+                                maxWidth = restW,
+                                minHeight = 0,
+                                maxHeight = finiteMaxH
+                            )
+                        )
+                        val clipW = if (boxConstraints.hasFixedWidth) {
+                            boxConstraints.maxWidth
+                        } else {
+                            p.width.coerceAtMost(boxConstraints.maxWidth)
+                        }
+                        val clipH = if (boxConstraints.hasFixedHeight) {
+                            boxConstraints.maxHeight
+                        } else {
+                            p.height.coerceAtMost(boxConstraints.maxHeight)
+                        }
+                        // Pure UNIFORM scale (same X and Y) — never distorts text or buttons!
+                        val uniformScale = when {
+                            isClosing -> {
+                                val targetUniform = (clipW.toFloat() / restW.toFloat()).coerceIn(0.84f, closeStartScale)
+                                lerp(closeStartScale, targetUniform, cp)
+                            }
+                            op < 0.999f -> (clipW.toFloat() / restW.toFloat()).coerceIn(0.86f, 1f)
+                            else -> lerp(1f, 0.86f, bp)
+                        }
+                        layout(clipW, clipH) {
+                            val placeX = ((clipW - p.width) * 0.5f).roundToInt()
+                            // Top-aligned inside the morphing clip box when taller than clipH (exact Video 2 f114!),
+                            // centered when clipH matches resting height.
+                            val scaledH = p.height * uniformScale
+                            val placeY = if (clipH >= scaledH) {
+                                ((clipH - p.height) * 0.5f).roundToInt()
+                            } else {
+                                ((p.height * (uniformScale - 1f)) * 0.5f).roundToInt()
+                            }
+                            p.placeWithLayer(placeX, placeY) {
+                                transformOrigin = TransformOrigin.Center
+                                scaleX = uniformScale
+                                scaleY = uniformScale
+                                alpha = innerContentAlpha
+                            }
+                        }
                     }
                 }
-                .graphicsLayer {
-                    transformOrigin = TransformOrigin.Center
-                    scaleX = scaleXVal
-                    scaleY = scaleYVal
-                    translationX = txVal
-                    translationY = tyVal
-                    alpha = surfaceAlpha
-                }
-                .shadow(
-                    elevation = if (isBottomSheet) 10.dp else 12.dp,
-                    shape = cardShape,
-                    clip = false
+            }
+        ) { measurables, rootConstraints ->
+            val screenW = rootConstraints.maxWidth
+            val screenH = rootConstraints.maxHeight
+            val bottomInset = max(navBarBottomPx, imeBottomPx)
+
+            val contentMaxW = if (isBottomSheet) {
+                min(screenW, dialogMaxWidthPx)
+            } else {
+                min(screenW - dialogHorizMarginPx * 2, dialogMaxWidthPx).coerceAtLeast(1)
+            }
+            val contentMaxH = if (isBottomSheet) {
+                (screenH - statusBarTopPx).coerceAtLeast(1)
+            } else {
+                (screenH - statusBarTopPx - bottomInset - dialogVertMarginPx * 2).coerceAtLeast(1)
+            }
+            naturalRestWidthPx = contentMaxW
+            naturalMaxHeightPx = contentMaxH
+
+            val restW = contentMaxW
+            val cachedRestH = naturalRestHeightPx.takeIf { it > 0 }
+
+            if (cachedRestH == null) {
+                // Frame 0: measure naturally to capture exact resting dimensions
+                val p = measurables[0].measure(
+                    Constraints(
+                        minWidth = restW,
+                        maxWidth = restW,
+                        minHeight = 0,
+                        maxHeight = contentMaxH
+                    )
                 )
-                .clip(cardShape)
-                .background(cs.surfaceContainerHigh)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {}
-                )
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .graphicsLayer { alpha = innerContentAlpha }
-            ) {
-                val requestDismissAction: () -> Unit = {
-                    triggerAnimatedClose(invokeDismissCallback = true)
+                val restH = p.height.coerceAtLeast(1)
+                naturalRestHeightPx = restH
+                val restLeft = (screenW - restW) * 0.5f
+                val restTop = if (isBottomSheet) {
+                    (screenH - restH).toFloat()
+                } else {
+                    val availH = screenH - statusBarTopPx - bottomInset
+                    statusBarTopPx + ((availH - restH) * 0.5f).coerceAtLeast(dialogVertMarginPx.toFloat())
                 }
-                CompositionLocalProvider(LocalPopupDismiss provides requestDismissAction) {
-                    entry.content(requestDismissAction)
+                val restRect = Rect(restLeft, restTop, restLeft + restW, restTop + restH)
+                latestLiveRect = restRect
+                latestLiveScale = 1f
+
+                layout(screenW, screenH) {
+                    p.placeWithLayer(restRect.left.roundToInt(), restRect.top.roundToInt()) {
+                        alpha = if (op <= 0.001f) 0f else 1f
+                    }
+                }
+            } else {
+                val restH = cachedRestH.coerceIn(1, contentMaxH)
+                val restLeft = (screenW - restW) * 0.5f
+                val restTop = if (isBottomSheet) {
+                    (screenH - restH).toFloat()
+                } else {
+                    val availH = screenH - statusBarTopPx - bottomInset
+                    statusBarTopPx + ((availH - restH) * 0.5f).coerceAtLeast(dialogVertMarginPx.toFloat())
+                }
+                val restRect = Rect(restLeft, restTop, restLeft + restW, restTop + restH)
+
+                val fallbackTarget = if (isBottomSheet) {
+                    Rect(restRect.left, screenH.toFloat(), restRect.right, screenH.toFloat() + 48f)
+                } else {
+                    val cx = restRect.center.x
+                    val cy = restRect.center.y + with(density) { 28.dp.toPx() }
+                    val w = restRect.width * 0.72f
+                    val h = restRect.height * 0.72f
+                    Rect(cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f)
+                }
+                val origin = effectiveOrigin?.let { r ->
+                    val minSz = with(density) { 28.dp.toPx() }
+                    val w = max(r.width, minSz)
+                    val h = max(r.height, minSz)
+                    Rect(r.center.x - w * 0.5f, r.center.y - h * 0.5f, r.center.x + w * 0.5f, r.center.y + h * 0.5f)
+                } ?: fallbackTarget
+
+                val activeRect: Rect = when {
+                    isClosing -> {
+                        val startR = closeStartRect ?: restRect
+                        lerpRect(startR, origin, cp)
+                    }
+                    op < 0.999f -> {
+                        lerpRect(origin, restRect, op)
+                    }
+                    bp > 0.001f -> {
+                        val s = lerp(1f, 0.86f, bp)
+                        val w = restRect.width * s
+                        val h = restRect.height * s
+                        val cx = restRect.center.x + edgeDir * maxShiftPx * bp
+                        val cy = restRect.center.y + (backTouchDeltaY * 0.14f).coerceIn(-maxShiftYPx, maxShiftYPx) * bp
+                        Rect(cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f)
+                    }
+                    else -> restRect
+                }
+
+                if (!isClosing) {
+                    if (op >= 0.999f && bp <= 0.001f) {
+                        // Allow natural height updates (e.g. switching action type, keyboard IME, or pager tab) when at rest!
+                        val p = measurables[0].measure(
+                            Constraints(
+                                minWidth = restW,
+                                maxWidth = restW,
+                                minHeight = 0,
+                                maxHeight = contentMaxH
+                            )
+                        )
+                        val liveH = p.height.coerceAtLeast(1)
+                        naturalRestHeightPx = liveH
+                        val liveTop = if (isBottomSheet) {
+                            (screenH - liveH).toFloat()
+                        } else {
+                            val availH = screenH - statusBarTopPx - bottomInset
+                            statusBarTopPx + ((availH - liveH) * 0.5f).coerceAtLeast(dialogVertMarginPx.toFloat())
+                        }
+                        val liveRestRect = Rect(restLeft, liveTop, restLeft + restW, liveTop + liveH)
+                        latestLiveRect = liveRestRect
+                        latestLiveScale = 1f
+                        layout(screenW, screenH) {
+                            p.place(liveRestRect.left.roundToInt(), liveRestRect.top.roundToInt())
+                        }
+                    } else {
+                        latestLiveRect = activeRect
+                        latestLiveScale = if (op < 0.999f) {
+                            (activeRect.width / restW).coerceIn(0.86f, 1f)
+                        } else {
+                            lerp(1f, 0.86f, bp)
+                        }
+                        val boxW = activeRect.width.roundToInt().coerceAtLeast(1)
+                        val boxH = activeRect.height.roundToInt().coerceAtLeast(1)
+                        val p = measurables[0].measure(Constraints.fixed(boxW, boxH))
+                        layout(screenW, screenH) {
+                            p.place(activeRect.left.roundToInt(), activeRect.top.roundToInt())
+                        }
+                    }
+                } else {
+                    val boxW = activeRect.width.roundToInt().coerceAtLeast(1)
+                    val boxH = activeRect.height.roundToInt().coerceAtLeast(1)
+                    val p = measurables[0].measure(Constraints.fixed(boxW, boxH))
+                    layout(screenW, screenH) {
+                        p.place(activeRect.left.roundToInt(), activeRect.top.roundToInt())
+                    }
                 }
             }
         }

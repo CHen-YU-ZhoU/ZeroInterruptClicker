@@ -802,19 +802,13 @@ private fun PresetDetailCard(
     val rawSummary = remember(activePreset.isRawMacro, activePreset.rawMacroJson) {
         if (activePreset.isRawMacro) RawMacroCodec.summarize(activePreset.rawMacroJson) else null
     }
-    // Outer corner = 28.dp, inner padding = 14.dp -> exact concentric inner radius = 14.dp!
-    ExpressiveCard(
-        modifier = modifier,
-        cornerRadius = 28.dp
-    ) {
+    ExpressiveCard(modifier = modifier) {
         Column(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -830,14 +824,12 @@ private fun PresetDetailCard(
                     FilledTonalButton(
                         onClick = { onShowNewTargetDialog(addBtnRect) },
                         shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 4.dp),
-                        modifier = Modifier
-                            .height(32.dp)
-                            .captureOriginRect { addBtnRect = it }
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier.captureOriginRect { addBtnRect = it }
                     ) {
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("添加", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Text("添加", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -865,9 +857,7 @@ private fun PresetDetailCard(
             if (activePreset.isRawMacro || activePreset.executionMode == ExecutionMode.SEQUENTIAL) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -916,12 +906,12 @@ private fun PresetDetailCard(
 
             if (activePreset.isRawMacro) {
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(18.dp),
                     color = cs.surfaceContainerHigh,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(14.dp),
+                        modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
@@ -943,7 +933,7 @@ private fun PresetDetailCard(
                 }
             } else if (activePreset.targets.isEmpty()) {
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(18.dp),
                     color = cs.surfaceContainerHigh,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -951,7 +941,7 @@ private fun PresetDetailCard(
                         text = "暂无步骤，点击右上角「+ 添加」配置手势或子方案",
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant,
-                        modifier = Modifier.padding(14.dp)
+                        modifier = Modifier.padding(16.dp)
                     )
                 }
             } else {
@@ -1005,10 +995,9 @@ private fun PresetVerticalCarouselCard(
         animationSpec = tween(220),
         label = "presetVertCardBg"
     )
-    // Refined outer curvature: 20.dp unselected -> 27.dp selected (concentric with inner widgets!)
     val cornerRadius by animateDpAsState(
-        targetValue = if (isSelected) 27.dp else 20.dp,
-        animationSpec = spring(dampingRatio = 0.74f, stiffness = 420f),
+        targetValue = if (isSelected) 30.dp else 18.dp,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
         label = "presetVertCorner"
     )
     val shape = SmoothRoundedCornerShape(cornerRadius)
@@ -1121,8 +1110,8 @@ private fun PresetStaticCard(
         label = "presetStaticCardBg"
     )
     val cornerRadius by animateDpAsState(
-        targetValue = if (isSelected) 27.dp else 20.dp,
-        animationSpec = spring(dampingRatio = 0.74f, stiffness = 420f),
+        targetValue = if (isSelected) 30.dp else 18.dp,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
         label = "presetStaticCorner"
     )
     val shape = SmoothRoundedCornerShape(cornerRadius)
@@ -1177,8 +1166,8 @@ private fun CarouselItemScope.PresetCarouselCard(
         label = "presetCarouselCardBg"
     )
     val cornerRadius by animateDpAsState(
-        targetValue = if (isSelected) 27.dp else 20.dp,
-        animationSpec = spring(dampingRatio = 0.74f, stiffness = 420f),
+        targetValue = if (isSelected) 30.dp else 18.dp,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
         label = "presetCarouselCorner"
     )
     // Material3 1.3.1's CarouselItemScope.maskClip forgets to key remember() on `shape`,
@@ -1245,15 +1234,6 @@ private fun androidx.compose.foundation.layout.BoxScope.PresetCardOverlayContent
     var cardMenuExpanded by remember { mutableStateOf(false) }
     var menuPillRect by remember { mutableStateOf<Rect?>(null) }
 
-    // Exact concentric corner linkage:
-    // Unselected: outer=20.dp, inset=10.dp -> concentric inner=10.dp
-    // Selected:   outer=27.dp, inset=12.dp -> concentric inner=15.dp (exact match for 30.dp check circle & full pill!)
-    val morphFrac = ((cardCornerRadius - 20.dp) / 7.dp).coerceIn(0f, 1f)
-    val cornerInset = dpLerp(10.dp, 12.dp, morphFrac)
-    val concentricInnerR = (cardCornerRadius - cornerInset).coerceAtLeast(8.dp)
-    val pillCornerR = concentricInnerR.coerceAtMost(13.dp)
-    val pillShape = SmoothRoundedCornerShape(pillCornerR)
-
     val isDarkSurface = cs.surface.luminance() < 0.5f
     val softBadgeBg = if (isDarkSurface) {
         lerp(cs.surfaceContainerHighest, cs.primaryContainer, 0.34f)
@@ -1271,29 +1251,29 @@ private fun androidx.compose.foundation.layout.BoxScope.PresetCardOverlayContent
         drawOuterFrame = false
     )
 
-    // Top-right compact 3-dot capsule (shortened height 28.dp, softer tint, concentric corner morphing)
+    // Top-right Files-by-Google vertical oval pill 3-dot button (true CircleShape capsule, shorter height, softer tint)
     Box(
         modifier = Modifier
             .align(Alignment.TopEnd)
-            .padding(top = cornerInset, end = cornerInset)
+            .padding(top = 9.dp, end = 9.dp)
             .then(fadeModifier)
     ) {
         Surface(
-            shape = pillShape,
+            shape = CircleShape,
             color = softBadgeBg,
             contentColor = softBadgeFg,
             modifier = Modifier
-                .width(26.dp)
-                .height(28.dp)
+                .width(24.dp)
+                .height(30.dp)
                 .captureOriginRect { menuPillRect = it }
-                .clip(pillShape)
+                .clip(CircleShape)
                 .clickable { cardMenuExpanded = true }
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = Icons.Rounded.MoreVert,
                     contentDescription = "方案操作",
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(17.dp)
                 )
             }
         }
@@ -1340,10 +1320,10 @@ private fun androidx.compose.foundation.layout.BoxScope.PresetCardOverlayContent
         }
     }
 
-    // Bottom-right Gmail-style 3D flip badge: unselected concentric name pill -> flips into concentric 30.dp check circle
+    // Bottom-right Gmail-style 3D flip badge (~15% slower spring for smoother unhurried flip)
     val flipRotation by animateFloatAsState(
         targetValue = if (isSelected) 180f else 0f,
-        animationSpec = spring(dampingRatio = 0.76f, stiffness = 360f),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 270f),
         label = "presetBadgeFlip"
     )
     val cjkUnits = remember(preset.name) {
@@ -1354,19 +1334,19 @@ private fun androidx.compose.foundation.layout.BoxScope.PresetCardOverlayContent
     Box(
         modifier = Modifier
             .align(Alignment.BottomEnd)
-            .padding(start = cornerInset, end = cornerInset, bottom = cornerInset)
+            .padding(start = 9.dp, end = 9.dp, bottom = 9.dp)
             .then(fadeModifier),
         contentAlignment = Alignment.BottomEnd
     ) {
         if (flipRotation <= 90f) {
             Surface(
-                shape = pillShape,
+                shape = if (isLongName) RoundedCornerShape(12.dp) else CircleShape,
                 color = softBadgeBg,
                 contentColor = softBadgeFg,
                 modifier = Modifier
-                    .heightIn(min = 26.dp)
+                    .heightIn(min = 28.dp)
                     .graphicsLayer {
-                        val checkHalfPx = with(density) { 15.dp.toPx() }
+                        val checkHalfPx = with(density) { 16.dp.toPx() }
                         val pivotX = if (size.width > 1f) {
                             (1f - checkHalfPx / size.width).coerceIn(0.5f, 0.94f)
                         } else {
@@ -1394,7 +1374,7 @@ private fun androidx.compose.foundation.layout.BoxScope.PresetCardOverlayContent
                         } else {
                             MaterialTheme.typography.labelMedium
                         },
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.Center,
                         maxLines = if (isLongName) 2 else 1,
                         softWrap = isLongName,
@@ -1403,13 +1383,12 @@ private fun androidx.compose.foundation.layout.BoxScope.PresetCardOverlayContent
                 }
             }
         } else {
-            // 30.dp diameter = 15.dp radius + 12.dp inset = 27.dp outer corner (exact concentricity!)
             Surface(
                 shape = CircleShape,
                 color = cs.primary,
                 contentColor = cs.onPrimary,
                 modifier = Modifier
-                    .size(30.dp)
+                    .size(32.dp)
                     .graphicsLayer {
                         rotationY = flipRotation - 180f
                         cameraDistance = 12f * density.density
@@ -1419,7 +1398,7 @@ private fun androidx.compose.foundation.layout.BoxScope.PresetCardOverlayContent
                     Icon(
                         imageVector = Icons.Rounded.Check,
                         contentDescription = "已选中",
-                        modifier = Modifier.size(17.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
@@ -1488,14 +1467,13 @@ private fun TargetRowCard(
         label = "swipeCapsuleScaleY"
     )
     val isSwiping = absOffset > 6f
-    // Outer card corner = 28.dp, padding = 14.dp -> exact concentric outer list corner = 14.dp!
     val topCorner by animateDpAsState(
-        targetValue = if (isSwiping || isFirst) 14.dp else 4.dp,
+        targetValue = if (isSwiping || isFirst) 20.dp else 4.dp,
         animationSpec = spring(dampingRatio = 0.78f, stiffness = 480f),
         label = "swipeTopCorner"
     )
     val bottomCorner by animateDpAsState(
-        targetValue = if (isSwiping || isLast) 14.dp else 4.dp,
+        targetValue = if (isSwiping || isLast) 20.dp else 4.dp,
         animationSpec = spring(dampingRatio = 0.78f, stiffness = 480f),
         label = "swipeBottomCorner"
     )
@@ -1603,7 +1581,7 @@ private fun TargetRowCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -1615,7 +1593,7 @@ private fun TargetRowCard(
                     Box(contentAlignment = Alignment.Center) {
                         Text(
                             text = "${target.index}",
-                            style = MaterialTheme.typography.labelLarge,
+                            style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = if (target.enabled) cs.onPrimary else cs.onSurfaceVariant
                         )
@@ -1646,7 +1624,7 @@ private fun TargetRowCard(
 
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                    verticalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -1656,32 +1634,34 @@ private fun TargetRowCard(
                             ActionType.SWIPE -> Icon(
                                 painter = painterResource(R.drawable.ic_swipe),
                                 contentDescription = null,
-                                modifier = Modifier.size(15.dp),
+                                modifier = Modifier.size(14.dp),
                                 tint = cs.secondary
                             )
                             ActionType.HOLD -> Icon(
                                 painter = painterResource(R.drawable.ic_hold),
                                 contentDescription = null,
-                                modifier = Modifier.size(15.dp),
+                                modifier = Modifier.size(14.dp),
                                 tint = cs.tertiary
                             )
                             ActionType.SUB_PRESET -> Icon(
                                 painter = painterResource(R.drawable.ic_layers),
                                 contentDescription = null,
-                                modifier = Modifier.size(15.dp),
+                                modifier = Modifier.size(14.dp),
                                 tint = cs.primary
                             )
                             ActionType.TAP -> Icon(
                                 painter = painterResource(R.drawable.ic_touch_app),
                                 contentDescription = null,
-                                modifier = Modifier.size(15.dp),
+                                modifier = Modifier.size(14.dp),
                                 tint = cs.primary
                             )
                         }
                         Text(
                             text = typeTitle,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontSize = 15.sp,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 14.sp,
+                                lineHeight = 16.sp
+                            ),
                             fontWeight = FontWeight.SemiBold,
                             color = cs.onSurface,
                             maxLines = 1,
@@ -1690,8 +1670,10 @@ private fun TargetRowCard(
                     }
                     Text(
                         text = detailSubtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontSize = 12.sp,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            lineHeight = 13.sp
+                        ),
                         color = cs.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
