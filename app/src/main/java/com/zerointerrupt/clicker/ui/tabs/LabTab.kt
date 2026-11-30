@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -34,14 +36,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -61,9 +66,21 @@ import com.zerointerrupt.clicker.ui.components.ExpressiveCard
 import com.zerointerrupt.clicker.ui.components.ExpressiveConnectedGroup
 import com.zerointerrupt.clicker.ui.components.ExpressiveOption
 import com.zerointerrupt.clicker.ui.components.ExpressiveSlider
+import com.zerointerrupt.clicker.ui.components.LocalPopupDismiss
+import com.zerointerrupt.clicker.ui.components.PredictiveOriginDialog
 import com.zerointerrupt.clicker.ui.components.SlotMatrixStrip
 import com.zerointerrupt.clicker.ui.components.StickyBlurredPageHeader
 import kotlin.math.roundToInt
+
+private const val COLOR_STYLE_ORIGINAL = 0
+private const val COLOR_STYLE_SERENE = 1
+private const val COLOR_STYLE_VIVID = 2
+private const val COLOR_STYLE_CUSTOM = 3
+
+private const val SERENE_SAT_PCT = -14
+private const val SERENE_LIT_PCT = 3
+private const val VIVID_SAT_PCT = 24
+private const val VIVID_LIT_PCT = -2
 
 @Composable
 fun LabTab(
@@ -74,6 +91,8 @@ fun LabTab(
     val cs = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
     var versionTapCount by remember { mutableIntStateOf(0) }
+    var showCustomColorDialog by remember { mutableStateOf(false) }
+    var customColorOriginRect by remember { mutableStateOf<Rect?>(null) }
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(
@@ -87,7 +106,7 @@ fun LabTab(
 
             ExpressiveCard {
                 Column(
-                    modifier = Modifier.padding(18.dp),
+                    modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Text(
@@ -122,138 +141,49 @@ fun LabTab(
 
                     val satPct = (state.colorSaturationBoost * 100f).roundToInt()
                     val litPct = (state.colorLightnessBoost * 100f).roundToInt()
-                    val satBadge = if (satPct > 0) "+${satPct}%" else "${satPct}%"
-                    val litBadge = if (litPct > 0) "+${litPct}%" else "${litPct}%"
+                    val activeColorStyle = when {
+                        satPct == 0 && litPct == 0 -> COLOR_STYLE_ORIGINAL
+                        satPct == SERENE_SAT_PCT && litPct == SERENE_LIT_PCT -> COLOR_STYLE_SERENE
+                        satPct == VIVID_SAT_PCT && litPct == VIVID_LIT_PCT -> COLOR_STYLE_VIVID
+                        else -> COLOR_STYLE_CUSTOM
+                    }
 
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "色彩微调",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = cs.onSurface
-                            )
-                            Surface(
-                                shape = CircleShape,
-                                color = cs.secondaryContainer,
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        callbacks.onResetColorTuning()
-                                    }
-                            ) {
-                                Text(
-                                    text = "原色",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = cs.onSecondaryContainer,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-
-                        Column(
-                            modifier = Modifier.padding(start = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "饱和度",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    color = cs.onSurface
-                                )
-                                Surface(
-                                    shape = CircleShape,
-                                    color = cs.surfaceContainerHigh
-                                ) {
-                                    Text(
-                                        text = satBadge,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = cs.primary,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "色彩风格",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onSurface
+                        )
+                        ExpressiveConnectedGroup(
+                            options = listOf(
+                                ExpressiveOption(COLOR_STYLE_ORIGINAL, "原色"),
+                                ExpressiveOption(COLOR_STYLE_SERENE, "素雅"),
+                                ExpressiveOption(COLOR_STYLE_VIVID, "鲜活"),
+                                ExpressiveOption(COLOR_STYLE_CUSTOM, "自定义")
+                            ),
+                            selectedValue = activeColorStyle,
+                            onSelect = { style ->
+                                when (style) {
+                                    COLOR_STYLE_ORIGINAL -> callbacks.onResetColorTuning()
+                                    COLOR_STYLE_SERENE -> callbacks.onApplyColorTuning(
+                                        SERENE_SAT_PCT / 100f,
+                                        SERENE_LIT_PCT / 100f
                                     )
-                                }
-                            }
-                            ExpressiveSlider(
-                                value = state.colorSaturationBoost.coerceIn(
-                                    ClickGlobalSettings.MIN_COLOR_SATURATION_BOOST,
-                                    ClickGlobalSettings.MAX_COLOR_SATURATION_BOOST
-                                ),
-                                valueRange = ClickGlobalSettings.MIN_COLOR_SATURATION_BOOST..
-                                    ClickGlobalSettings.MAX_COLOR_SATURATION_BOOST,
-                                onValueChange = { raw ->
-                                    val snappedPct = (raw * 100f).roundToInt().coerceIn(-25, 45)
-                                    if (snappedPct != satPct) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        callbacks.onColorSaturationBoostChange(snappedPct / 100f, false)
-                                    }
-                                },
-                                onValueChangeFinished = {
-                                    callbacks.onColorSaturationBoostChange(state.colorSaturationBoost, true)
-                                },
-                                floatingLabel = satBadge
-                            )
-                        }
-
-                        Column(
-                            modifier = Modifier.padding(start = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "明度",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    color = cs.onSurface
-                                )
-                                Surface(
-                                    shape = CircleShape,
-                                    color = cs.surfaceContainerHigh
-                                ) {
-                                    Text(
-                                        text = litBadge,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = cs.primary,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    COLOR_STYLE_VIVID -> callbacks.onApplyColorTuning(
+                                        VIVID_SAT_PCT / 100f,
+                                        VIVID_LIT_PCT / 100f
                                     )
+                                    COLOR_STYLE_CUSTOM -> showCustomColorDialog = true
                                 }
-                            }
-                            ExpressiveSlider(
-                                value = state.colorLightnessBoost.coerceIn(
-                                    ClickGlobalSettings.MIN_COLOR_LIGHTNESS_BOOST,
-                                    ClickGlobalSettings.MAX_COLOR_LIGHTNESS_BOOST
-                                ),
-                                valueRange = ClickGlobalSettings.MIN_COLOR_LIGHTNESS_BOOST..
-                                    ClickGlobalSettings.MAX_COLOR_LIGHTNESS_BOOST,
-                                onValueChange = { raw ->
-                                    val snappedPct = (raw * 100f).roundToInt().coerceIn(-10, 15)
-                                    if (snappedPct != litPct) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        callbacks.onColorLightnessBoostChange(snappedPct / 100f, false)
-                                    }
-                                },
-                                onValueChangeFinished = {
-                                    callbacks.onColorLightnessBoostChange(state.colorLightnessBoost, true)
-                                },
-                                floatingLabel = litBadge
-                            )
-                        }
+                            },
+                            onOptionPositioned = { style, rect ->
+                                if (style == COLOR_STYLE_CUSTOM) {
+                                    customColorOriginRect = rect
+                                }
+                            },
+                            height = 42.dp
+                        )
                     }
 
                 HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.35f))
@@ -350,7 +280,7 @@ fun LabTab(
 
         ExpressiveCard(
             modifier = Modifier
-                .clip(RoundedCornerShape(24.dp))
+                .clip(RoundedCornerShape(28.dp))
                 .clickable(enabled = !state.proModeEnabled) {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     val next = versionTapCount + 1
@@ -433,6 +363,185 @@ fun LabTab(
             modifier = Modifier.align(Alignment.TopCenter)
         )
     }
+
+    if (showCustomColorDialog) {
+        CustomColorTuningDialog(
+            saturationBoost = state.colorSaturationBoost,
+            lightnessBoost = state.colorLightnessBoost,
+            originRect = customColorOriginRect,
+            onSaturationChange = callbacks.onColorSaturationBoostChange,
+            onLightnessChange = callbacks.onColorLightnessBoostChange,
+            onResetOriginal = callbacks.onResetColorTuning,
+            onDismiss = { showCustomColorDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun CustomColorTuningDialog(
+    saturationBoost: Float,
+    lightnessBoost: Float,
+    originRect: Rect?,
+    onSaturationChange: (Float, Boolean) -> Unit,
+    onLightnessChange: (Float, Boolean) -> Unit,
+    onResetOriginal: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val haptic = LocalHapticFeedback.current
+    val satPct = (saturationBoost * 100f).roundToInt()
+    val litPct = (lightnessBoost * 100f).roundToInt()
+    val satBadge = if (satPct > 0) "+${satPct}%" else "${satPct}%"
+    val litBadge = if (litPct > 0) "+${litPct}%" else "${litPct}%"
+
+    PredictiveOriginDialog(
+        visible = true,
+        onDismissRequest = onDismiss,
+        originRect = originRect,
+        cornerRadius = 28.dp,
+        title = {
+            Text(
+                text = "自定义色彩微调",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                // Live tonal swatch strip for immediate visual feedback
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        cs.primary,
+                        cs.primaryContainer,
+                        cs.secondaryContainer,
+                        cs.tertiaryContainer
+                    ).forEach { swatchColor ->
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(22.dp)
+                                .clip(CircleShape)
+                                .background(swatchColor)
+                        )
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "饱和度",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onSurface
+                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = cs.surfaceContainerHighest
+                        ) {
+                            Text(
+                                text = satBadge,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = cs.primary,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    ExpressiveSlider(
+                        value = saturationBoost.coerceIn(
+                            ClickGlobalSettings.MIN_COLOR_SATURATION_BOOST,
+                            ClickGlobalSettings.MAX_COLOR_SATURATION_BOOST
+                        ),
+                        valueRange = ClickGlobalSettings.MIN_COLOR_SATURATION_BOOST..
+                            ClickGlobalSettings.MAX_COLOR_SATURATION_BOOST,
+                        onValueChange = { raw ->
+                            val snappedPct = (raw * 100f).roundToInt().coerceIn(-25, 45)
+                            if (snappedPct != satPct) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSaturationChange(snappedPct / 100f, false)
+                            }
+                        },
+                        onValueChangeFinished = {
+                            onSaturationChange(saturationBoost, true)
+                        },
+                        floatingLabel = satBadge
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "明度",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onSurface
+                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = cs.surfaceContainerHighest
+                        ) {
+                            Text(
+                                text = litBadge,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = cs.primary,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    ExpressiveSlider(
+                        value = lightnessBoost.coerceIn(
+                            ClickGlobalSettings.MIN_COLOR_LIGHTNESS_BOOST,
+                            ClickGlobalSettings.MAX_COLOR_LIGHTNESS_BOOST
+                        ),
+                        valueRange = ClickGlobalSettings.MIN_COLOR_LIGHTNESS_BOOST..
+                            ClickGlobalSettings.MAX_COLOR_LIGHTNESS_BOOST,
+                        onValueChange = { raw ->
+                            val snappedPct = (raw * 100f).roundToInt().coerceIn(-10, 15)
+                            if (snappedPct != litPct) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onLightnessChange(snappedPct / 100f, false)
+                            }
+                        },
+                        onValueChangeFinished = {
+                            onLightnessChange(lightnessBoost, true)
+                        },
+                        floatingLabel = litBadge
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onResetOriginal()
+                }
+            ) {
+                Text("恢复原色")
+            }
+        },
+        confirmButton = {
+            val dismiss = LocalPopupDismiss.current ?: onDismiss
+            Button(
+                onClick = dismiss,
+                shape = CircleShape
+            ) {
+                Text("完成", fontWeight = FontWeight.SemiBold)
+            }
+        }
+    )
 }
 
 @Composable
@@ -448,7 +557,7 @@ private fun ProHardwareConsoleCard(
         border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.28f))
     ) {
         Column(
-            modifier = Modifier.padding(18.dp),
+            modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
@@ -485,7 +594,7 @@ private fun ProHardwareConsoleCard(
             }
 
             Surface(
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = cs.surfaceContainer,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -618,7 +727,7 @@ private fun ProRpcBridgeCard(
         border = BorderStroke(1.dp, cs.tertiary.copy(alpha = 0.30f))
     ) {
         Column(
-            modifier = Modifier.padding(18.dp),
+            modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
@@ -649,7 +758,7 @@ private fun ProRpcBridgeCard(
             }
 
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = cs.surfaceContainer,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -701,7 +810,7 @@ private fun ProRpcBridgeCard(
                     fontWeight = FontWeight.SemiBold
                 )
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
                     color = cs.surfaceContainer,
                     modifier = Modifier.fillMaxWidth()
                 ) {

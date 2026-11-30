@@ -34,12 +34,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -58,6 +61,7 @@ import com.zerointerrupt.clicker.ui.MainScreenCallbacks
 import com.zerointerrupt.clicker.ui.MainUiState
 import com.zerointerrupt.clicker.ui.components.OverflowMenuAction
 import com.zerointerrupt.clicker.ui.components.StickyBlurredPageHeader
+import com.zerointerrupt.clicker.ui.components.captureOriginRect
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -68,10 +72,12 @@ private val HeroRingEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 fun HomeTab(
     state: MainUiState,
     callbacks: MainScreenCallbacks,
-    onOpenSetupWizard: () -> Unit,
+    onOpenSetupWizard: (Rect?) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
+    var menuAnchorRect by remember { mutableStateOf<Rect?>(null) }
+    var heroButtonRect by remember { mutableStateOf<Rect?>(null) }
 
     val menuActions = buildList {
         add(
@@ -79,7 +85,7 @@ fun HomeTab(
                 label = "初始化向导",
                 badge = if (state.needsSetupWizard) "待配置" else "已就绪",
                 badgeHighlight = state.needsSetupWizard,
-                onClick = onOpenSetupWizard
+                onClick = { onOpenSetupWizard(menuAnchorRect) }
             )
         )
         if (state.connectionState == ShizukuConnectionState.CONNECTED) {
@@ -120,10 +126,11 @@ fun HomeTab(
                     overlayVisible = state.overlayVisible,
                     clickingRunning = state.clickingRunning,
                     ringSize = ringSize,
+                    onButtonPositioned = { heroButtonRect = it },
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         if (state.needsSetupWizard) {
-                            onOpenSetupWizard()
+                            onOpenSetupWizard(heroButtonRect)
                         } else {
                             callbacks.onToggleOverlay()
                         }
@@ -135,6 +142,7 @@ fun HomeTab(
                 title = "启动",
                 menuActions = menuActions,
                 showMenuAlertDot = state.needsSetupWizard,
+                onMenuAnchorCaptured = { menuAnchorRect = it },
                 modifier = Modifier.align(Alignment.TopCenter)
             )
         }
@@ -147,6 +155,7 @@ private fun HeroWavyRingButton(
     overlayVisible: Boolean,
     clickingRunning: Boolean,
     ringSize: Dp,
+    onButtonPositioned: (Rect) -> Unit,
     onClick: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
@@ -214,6 +223,7 @@ private fun HeroWavyRingButton(
         Box(
             modifier = Modifier
                 .size(ringSize)
+                .captureOriginRect(onButtonPositioned)
                 .graphicsLayer {
                     scaleX = pressScale
                     scaleY = pressScale

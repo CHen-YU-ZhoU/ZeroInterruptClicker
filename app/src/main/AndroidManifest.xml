@@ -13,6 +13,7 @@
     <application
         android:name=".ZeroInterruptApp"
         android:allowBackup="true"
+        android:enableOnBackInvokedCallback="true"
         android:extractNativeLibs="true"
         android:icon="@mipmap/ic_launcher_auto"
         android:label="@string/app_name"

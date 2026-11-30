@@ -33,7 +33,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
@@ -67,6 +66,9 @@ import com.zerointerrupt.clicker.overlay.OverlayService
 import com.zerointerrupt.clicker.overlay.OverlayStateHub
 import com.zerointerrupt.clicker.shizuku.ShizukuConnectionState
 import com.zerointerrupt.clicker.shizuku.ShizukuController
+import com.zerointerrupt.clicker.ui.components.LocalPopupDismiss
+import com.zerointerrupt.clicker.ui.components.PopupOverlayContainer
+import com.zerointerrupt.clicker.ui.components.PredictiveOriginDialog
 import com.zerointerrupt.clicker.ui.theme.ZeroInterruptTheme
 import com.zerointerrupt.clicker.update.GitHubReleaseInfo
 import com.zerointerrupt.clicker.update.GitHubUpdateChecker
@@ -246,98 +248,103 @@ class MainActivity : ComponentActivity() {
                 colorSaturationBoost = mergedState.colorSaturationBoost,
                 colorLightnessBoost = mergedState.colorLightnessBoost
             ) {
-                MainScreen(
-                    state = mergedState,
-                    callbacks = callbacks,
-                    snackbarHostState = snackbarHostState,
-                    requestedTab = requestedTab,
-                    onConsumeRequestedTab = { requestedTab = null },
-                    onCurrentTabChanged = { currentActiveTab = it }
-                )
-
-                pendingUpdateRelease?.let { release ->
-                    val cs = MaterialTheme.colorScheme
-                    AlertDialog(
-                        onDismissRequest = { pendingUpdateRelease = null },
-                        shape = RoundedCornerShape(24.dp),
-                        title = {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(
-                                    text = "发现新版本 ${release.tagName}",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Surface(
-                                    shape = CircleShape,
-                                    color = cs.secondaryContainer
-                                ) {
-                                    Text(
-                                        text = if (release.viaMirror) {
-                                            "v${BuildConfig.VERSION_NAME} → ${release.tagName} · 镜像加速"
-                                        } else {
-                                            "v${BuildConfig.VERSION_NAME} → ${release.tagName}"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = cs.onSecondaryContainer,
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
-                                    )
-                                }
-                            }
-                        },
-                        text = {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 260.dp)
-                                    .verticalScroll(rememberScrollState()),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                if (release.releaseName.isNotBlank() && release.releaseName != release.tagName) {
-                                    Text(
-                                        text = release.releaseName,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                                Text(
-                                    text = release.body.ifBlank { "包含最新功能优化与问题修复，点击下方按钮即可下载安装。" },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = cs.onSurfaceVariant
-                                )
-                            }
-                        },
-                        confirmButton = {
-                            Button(
-                                onClick = {
-                                    val targetUrl = release.apkDownloadUrl ?: release.htmlUrl
-                                    pendingUpdateRelease = null
-                                    openExternalUrl(scope, targetUrl)
-                                },
-                                shape = CircleShape
-                            ) {
-                                Text(
-                                    text = if (release.apkDownloadUrl != null) "下载 APK" else "前往下载",
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        },
-                        dismissButton = {
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                TextButton(
-                                    onClick = {
-                                        GitHubUpdateChecker.setIgnoredTag(this@MainActivity, release.tagName)
-                                        pendingUpdateRelease = null
-                                    }
-                                ) {
-                                    Text("忽略此版")
-                                }
-                                TextButton(onClick = { pendingUpdateRelease = null }) {
-                                    Text("稍后")
-                                }
-                            }
-                        }
+                PopupOverlayContainer {
+                    MainScreen(
+                        state = mergedState,
+                        callbacks = callbacks,
+                        snackbarHostState = snackbarHostState,
+                        requestedTab = requestedTab,
+                        onConsumeRequestedTab = { requestedTab = null },
+                        onCurrentTabChanged = { currentActiveTab = it }
                     )
+
+                    pendingUpdateRelease?.let { release ->
+                        val cs = MaterialTheme.colorScheme
+                        PredictiveOriginDialog(
+                            visible = true,
+                            onDismissRequest = { pendingUpdateRelease = null },
+                            cornerRadius = 28.dp,
+                            title = {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = "发现新版本 ${release.tagName}",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = cs.secondaryContainer
+                                    ) {
+                                        Text(
+                                            text = if (release.viaMirror) {
+                                                "v${BuildConfig.VERSION_NAME} → ${release.tagName} · 镜像加速"
+                                            } else {
+                                                "v${BuildConfig.VERSION_NAME} → ${release.tagName}"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = cs.onSecondaryContainer,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                            },
+                            text = {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 260.dp)
+                                        .verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (release.releaseName.isNotBlank() && release.releaseName != release.tagName) {
+                                        Text(
+                                            text = release.releaseName,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    Text(
+                                        text = release.body.ifBlank { "包含最新功能优化与问题修复，点击下方按钮即可下载安装。" },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cs.onSurfaceVariant
+                                    )
+                                }
+                            },
+                            confirmButton = {
+                                val dismiss = LocalPopupDismiss.current ?: { pendingUpdateRelease = null }
+                                Button(
+                                    onClick = {
+                                        val targetUrl = release.apkDownloadUrl ?: release.htmlUrl
+                                        dismiss()
+                                        openExternalUrl(scope, targetUrl)
+                                    },
+                                    shape = CircleShape
+                                ) {
+                                    Text(
+                                        text = if (release.apkDownloadUrl != null) "下载 APK" else "前往下载",
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            },
+                            dismissButton = {
+                                val dismiss = LocalPopupDismiss.current ?: { pendingUpdateRelease = null }
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    TextButton(
+                                        onClick = {
+                                            GitHubUpdateChecker.setIgnoredTag(this@MainActivity, release.tagName)
+                                            dismiss()
+                                        }
+                                    ) {
+                                        Text("忽略此版")
+                                    }
+                                    TextButton(onClick = dismiss) {
+                                        Text("稍后")
+                                    }
+                                }
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -1022,6 +1029,25 @@ class MainActivity : ComponentActivity() {
                 if (commit) {
                     saveCurrentSettings({ it.copy(colorLightnessBoost = clamped) }, notifyOverlay = true)
                 }
+            },
+            onApplyColorTuning = { satBoost, litBoost ->
+                val clampedSat = satBoost.coerceIn(
+                    ClickGlobalSettings.MIN_COLOR_SATURATION_BOOST,
+                    ClickGlobalSettings.MAX_COLOR_SATURATION_BOOST
+                )
+                val clampedLit = litBoost.coerceIn(
+                    ClickGlobalSettings.MIN_COLOR_LIGHTNESS_BOOST,
+                    ClickGlobalSettings.MAX_COLOR_LIGHTNESS_BOOST
+                )
+                saveCurrentSettings(
+                    mutate = {
+                        it.copy(
+                            colorSaturationBoost = clampedSat,
+                            colorLightnessBoost = clampedLit
+                        )
+                    },
+                    notifyOverlay = true
+                )
             },
             onResetColorTuning = {
                 saveCurrentSettings(

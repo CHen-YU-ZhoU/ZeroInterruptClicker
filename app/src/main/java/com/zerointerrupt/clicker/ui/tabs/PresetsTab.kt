@@ -55,7 +55,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -86,12 +85,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.toRect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
@@ -130,8 +131,10 @@ import com.zerointerrupt.clicker.ui.components.ExpressiveOption
 import com.zerointerrupt.clicker.ui.components.ExpressiveSlider
 import com.zerointerrupt.clicker.ui.components.ExpressiveToggleFab
 import com.zerointerrupt.clicker.ui.components.ImportJsonDialog
+import com.zerointerrupt.clicker.ui.components.LocalPopupDismiss
 import com.zerointerrupt.clicker.ui.components.OverflowMenuAction
 import com.zerointerrupt.clicker.ui.components.PageTopHeader
+import com.zerointerrupt.clicker.ui.components.PredictiveOriginDialog
 import com.zerointerrupt.clicker.ui.components.PresetMiniCanvas
 import com.zerointerrupt.clicker.ui.components.PresetNameDialog
 import com.zerointerrupt.clicker.ui.components.PresetTreeFreezeDialog
@@ -139,6 +142,7 @@ import com.zerointerrupt.clicker.ui.components.ScriptImportDialog
 import com.zerointerrupt.clicker.ui.components.SmoothRoundedCornerShape
 import com.zerointerrupt.clicker.ui.components.StickyBlurredPageHeader
 import com.zerointerrupt.clicker.ui.components.TargetEditDialog
+import com.zerointerrupt.clicker.ui.components.captureOriginRect
 import androidx.compose.ui.unit.lerp as dpLerp
 import com.zerointerrupt.clicker.ui.components.buildPresetTree
 import kotlinx.coroutines.launch
@@ -171,6 +175,13 @@ fun PresetsTab(
     var editingTarget by remember { mutableStateOf<ClickTarget?>(null) }
     var showNewTargetDialog by remember { mutableStateOf(false) }
     var showLoopCountDialog by remember { mutableStateOf(false) }
+
+    var headerMenuOrigin by remember { mutableStateOf<Rect?>(null) }
+    var fabAnchorOrigin by remember { mutableStateOf<Rect?>(null) }
+    var cardActionOrigin by remember { mutableStateOf<Rect?>(null) }
+    var addTargetOrigin by remember { mutableStateOf<Rect?>(null) }
+    var editTargetOrigin by remember { mutableStateOf<Rect?>(null) }
+    var loopChipOrigin by remember { mutableStateOf<Rect?>(null) }
 
     val treeNodes = remember(state.presets) { buildPresetTree(state.presets) }
     val visiblePresets = remember(state.presets) { state.presets.filter { !it.isFrozen } }
@@ -294,14 +305,18 @@ fun PresetsTab(
                                             screenWidthPx = state.screenWidthPx,
                                             screenHeightPx = state.screenHeightPx,
                                             onSelect = { callbacks.onSelectPreset(preset.id) },
-                                            onToggleQuickTrigger = {
+                                            onToggleQuickTrigger = { origin ->
+                                                cardActionOrigin = origin
                                                 if (preset.id in state.activeQuickTriggerPresetIds) {
                                                     callbacks.onHidePresetQuickTrigger(preset.id)
                                                 } else {
                                                     quickTriggerConfigPreset = preset
                                                 }
                                             },
-                                            onRename = { renameTargetPreset = preset },
+                                            onRename = { origin ->
+                                                cardActionOrigin = origin
+                                                renameTargetPreset = preset
+                                            },
                                             onExportJson = { callbacks.onExportPresetJson(preset) },
                                             onDelete = { callbacks.onDeletePreset(preset.id) }
                                         )
@@ -329,9 +344,18 @@ fun PresetsTab(
                                     state = state,
                                     callbacks = callbacks,
                                     seamlessOutgoingStepIds = seamlessOutgoingStepIds,
-                                    onShowNewTargetDialog = { showNewTargetDialog = true },
-                                    onShowLoopCountDialog = { showLoopCountDialog = true },
-                                    onEditTarget = { editingTarget = it }
+                                    onShowNewTargetDialog = { origin ->
+                                        addTargetOrigin = origin
+                                        showNewTargetDialog = true
+                                    },
+                                    onShowLoopCountDialog = { origin ->
+                                        loopChipOrigin = origin
+                                        showLoopCountDialog = true
+                                    },
+                                    onEditTarget = { target, origin ->
+                                        editTargetOrigin = origin
+                                        editingTarget = target
+                                    }
                                 )
                             }
                         }
@@ -341,6 +365,7 @@ fun PresetsTab(
                 StickyBlurredPageHeader(
                     title = "方案",
                     menuActions = menuActions,
+                    onMenuAnchorCaptured = { headerMenuOrigin = it },
                     modifier = Modifier.align(Alignment.TopCenter)
                 )
             }
@@ -382,14 +407,18 @@ fun PresetsTab(
                                                 screenWidthPx = state.screenWidthPx,
                                                 screenHeightPx = state.screenHeightPx,
                                                 onSelect = { callbacks.onSelectPreset(preset.id) },
-                                                onToggleQuickTrigger = {
+                                                onToggleQuickTrigger = { origin ->
+                                                    cardActionOrigin = origin
                                                     if (preset.id in state.activeQuickTriggerPresetIds) {
                                                         callbacks.onHidePresetQuickTrigger(preset.id)
                                                     } else {
                                                         quickTriggerConfigPreset = preset
                                                     }
                                                 },
-                                                onRename = { renameTargetPreset = preset },
+                                                onRename = { origin ->
+                                                    cardActionOrigin = origin
+                                                    renameTargetPreset = preset
+                                                },
                                                 onExportJson = { callbacks.onExportPresetJson(preset) },
                                                 onDelete = { callbacks.onDeletePreset(preset.id) },
                                                 modifier = cardModifier
@@ -421,14 +450,18 @@ fun PresetsTab(
                                                 screenWidthPx = state.screenWidthPx,
                                                 screenHeightPx = state.screenHeightPx,
                                                 onSelect = { callbacks.onSelectPreset(preset.id) },
-                                                onToggleQuickTrigger = {
+                                                onToggleQuickTrigger = { origin ->
+                                                    cardActionOrigin = origin
                                                     if (preset.id in state.activeQuickTriggerPresetIds) {
                                                         callbacks.onHidePresetQuickTrigger(preset.id)
                                                     } else {
                                                         quickTriggerConfigPreset = preset
                                                     }
                                                 },
-                                                onRename = { renameTargetPreset = preset },
+                                                onRename = { origin ->
+                                                    cardActionOrigin = origin
+                                                    renameTargetPreset = preset
+                                                },
                                                 onExportJson = { callbacks.onExportPresetJson(preset) },
                                                 onDelete = { callbacks.onDeletePreset(preset.id) }
                                             )
@@ -453,9 +486,18 @@ fun PresetsTab(
                                 state = state,
                                 callbacks = callbacks,
                                 seamlessOutgoingStepIds = seamlessOutgoingStepIds,
-                                onShowNewTargetDialog = { showNewTargetDialog = true },
-                                onShowLoopCountDialog = { showLoopCountDialog = true },
-                                onEditTarget = { editingTarget = it },
+                                onShowNewTargetDialog = { origin ->
+                                    addTargetOrigin = origin
+                                    showNewTargetDialog = true
+                                },
+                                onShowLoopCountDialog = { origin ->
+                                    loopChipOrigin = origin
+                                    showLoopCountDialog = true
+                                },
+                                onEditTarget = { target, origin ->
+                                    editTargetOrigin = origin
+                                    editingTarget = target
+                                },
                                 modifier = Modifier.padding(horizontal = 20.dp)
                             )
                         }
@@ -467,6 +509,7 @@ fun PresetsTab(
                 StickyBlurredPageHeader(
                     title = "方案",
                     menuActions = menuActions,
+                    onMenuAnchorCaptured = { headerMenuOrigin = it },
                     modifier = Modifier.align(Alignment.TopCenter)
                 )
             }
@@ -502,11 +545,13 @@ fun PresetsTab(
                 fabMenuExpanded = false
                 callbacks.onStartRawMacroRecording()
             },
-            onManual = {
+            onManual = { origin ->
+                fabAnchorOrigin = origin
                 fabMenuExpanded = false
                 showCreateDialog = true
             },
-            onScript = {
+            onScript = { origin ->
+                fabAnchorOrigin = origin
                 fabMenuExpanded = false
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                 val clip = cm?.primaryClip?.getItemAt(0)?.text?.toString().orEmpty().trim()
@@ -528,10 +573,10 @@ fun PresetsTab(
             initialName = "方案 ${ClickConfigStore.nextMainPresetNumber(state.presets)}",
             confirmLabel = "创建",
             showCopySwitch = true,
+            originRect = fabAnchorOrigin,
             onDismiss = { showCreateDialog = false },
             onConfirm = { name, copyCurrent ->
                 callbacks.onCreatePreset(name, copyCurrent)
-                showCreateDialog = false
             }
         )
     }
@@ -541,7 +586,9 @@ fun PresetsTab(
             mutableStateOf(displayedPreset.presetLoopCount.toString())
         }
         val parsedLoop = loopText.toIntOrNull()?.coerceIn(0, ClickTarget.MAX_REPEAT_COUNT)
-        AlertDialog(
+        PredictiveOriginDialog(
+            visible = true,
+            originRect = loopChipOrigin,
             onDismissRequest = { showLoopCountDialog = false },
             title = { Text("设置整套执行遍数", fontWeight = FontWeight.SemiBold) },
             text = {
@@ -562,16 +609,18 @@ fun PresetsTab(
                 }
             },
             confirmButton = {
+                val dismiss = LocalPopupDismiss.current ?: { showLoopCountDialog = false }
                 Button(
                     enabled = parsedLoop != null,
                     onClick = {
                         callbacks.onSetPresetLoopCount(displayedPreset.id, parsedLoop ?: 0)
-                        showLoopCountDialog = false
+                        dismiss()
                     }
                 ) { Text("确定") }
             },
             dismissButton = {
-                TextButton(onClick = { showLoopCountDialog = false }) { Text("取消") }
+                val dismiss = LocalPopupDismiss.current ?: { showLoopCountDialog = false }
+                TextButton(onClick = dismiss) { Text("取消") }
             }
         )
     }
@@ -579,10 +628,10 @@ fun PresetsTab(
     if (showScriptDialog) {
         ScriptImportDialog(
             initialText = scriptInitialText,
+            originRect = fabAnchorOrigin,
             onDismiss = { showScriptDialog = false },
             onImport = { script ->
                 callbacks.onImportPresetScript(script)
-                showScriptDialog = false
             }
         )
     }
@@ -593,10 +642,10 @@ fun PresetsTab(
             initialName = preset.name,
             confirmLabel = "保存",
             showCopySwitch = false,
+            originRect = cardActionOrigin,
             onDismiss = { renameTargetPreset = null },
             onConfirm = { newName, _ ->
                 callbacks.onRenamePreset(preset.id, newName)
-                renameTargetPreset = null
             }
         )
     }
@@ -608,11 +657,11 @@ fun PresetsTab(
         QuickTriggerConfigDialog(
             preset = preset,
             initialConfig = initialCfg,
+            originRect = cardActionOrigin,
             onDismiss = { quickTriggerConfigPreset = null },
             onConfirm = { config ->
                 ClickConfigStore.saveQuickTriggerConfig(context, config)
                 callbacks.onShowPresetQuickTrigger(config)
-                quickTriggerConfigPreset = null
             }
         )
     }
@@ -623,10 +672,10 @@ fun PresetsTab(
             title = "批量导入 JSON",
             hintText = "粘贴导出的多方案 JSON 包或单方案 JSON 文本：",
             confirmLabel = "批量导入",
+            originRect = headerMenuOrigin,
             onDismiss = { showBatchImportDialog = false },
             onImport = { json ->
                 callbacks.onBatchImportPresetsJson(json)
-                showBatchImportDialog = false
             }
         )
     }
@@ -635,10 +684,10 @@ fun PresetsTab(
         PresetTreeFreezeDialog(
             presets = state.presets,
             activePresetId = state.activePresetId,
+            originRect = headerMenuOrigin,
             onDismiss = { showTreeFreezeDialog = false },
             onConfirm = { frozenIds ->
                 callbacks.onApplyPresetFreezeStates(frozenIds)
-                showTreeFreezeDialog = false
             }
         )
     }
@@ -647,10 +696,10 @@ fun PresetsTab(
         BatchDeletePresetsDialog(
             presets = state.presets,
             activePresetId = state.activePresetId,
+            originRect = headerMenuOrigin,
             onDismiss = { showBatchDeleteDialog = false },
             onConfirm = { selectedIds ->
                 callbacks.onBatchDeletePresets(selectedIds)
-                showBatchDeleteDialog = false
             }
         )
     }
@@ -658,10 +707,10 @@ fun PresetsTab(
     if (showBatchCreateDialog) {
         BatchCreateEmptyPresetsDialog(
             nextNumber = ClickConfigStore.nextMainPresetNumber(state.presets),
+            originRect = headerMenuOrigin,
             onDismiss = { showBatchCreateDialog = false },
             onConfirm = { count, mode ->
                 callbacks.onBatchCreateEmptyPresets(count, mode)
-                showBatchCreateDialog = false
             }
         )
     }
@@ -677,13 +726,13 @@ fun PresetsTab(
             defaultIntervalMs = state.intervalMs,
             defaultPressMs = state.pressDurationMs,
             defaultJitter = state.microJitter,
+            originRect = addTargetOrigin,
             onDismiss = { showNewTargetDialog = false },
             onSave = { x, y, intervalMs, pressMs, jitter, enabled, actionType, endX, endY, swipeDur, repeatCount, refPresetId, subDurationMs, triggerTargetZone ->
                 callbacks.onSavePresetTarget(
                     null, x, y, intervalMs, pressMs, jitter, enabled,
                     actionType, endX, endY, swipeDur, repeatCount, refPresetId, subDurationMs, triggerTargetZone
                 )
-                showNewTargetDialog = false
             }
         )
     }
@@ -700,13 +749,13 @@ fun PresetsTab(
             defaultIntervalMs = state.intervalMs,
             defaultPressMs = state.pressDurationMs,
             defaultJitter = state.microJitter,
+            originRect = editTargetOrigin,
             onDismiss = { editingTarget = null },
             onSave = { x, y, intervalMs, pressMs, jitter, enabled, actionType, endX, endY, swipeDur, repeatCount, refPresetId, subDurationMs, triggerTargetZone ->
                 callbacks.onSavePresetTarget(
                     target.id, x, y, intervalMs, pressMs, jitter, enabled,
                     actionType, endX, endY, swipeDur, repeatCount, refPresetId, subDurationMs, triggerTargetZone
                 )
-                editingTarget = null
             }
         )
     }
@@ -742,22 +791,30 @@ private fun PresetDetailCard(
     state: MainUiState,
     callbacks: MainScreenCallbacks,
     seamlessOutgoingStepIds: Set<Int>,
-    onShowNewTargetDialog: () -> Unit,
-    onShowLoopCountDialog: () -> Unit,
-    onEditTarget: (ClickTarget) -> Unit,
+    onShowNewTargetDialog: (Rect?) -> Unit,
+    onShowLoopCountDialog: (Rect?) -> Unit,
+    onEditTarget: (ClickTarget, Rect?) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val cs = MaterialTheme.colorScheme
+    var addBtnRect by remember { mutableStateOf<Rect?>(null) }
+    var loopChipRect by remember { mutableStateOf<Rect?>(null) }
     val rawSummary = remember(activePreset.isRawMacro, activePreset.rawMacroJson) {
         if (activePreset.isRawMacro) RawMacroCodec.summarize(activePreset.rawMacroJson) else null
     }
-    ExpressiveCard(modifier = modifier) {
+    // Outer corner = 28.dp, inner padding = 14.dp -> exact concentric inner radius = 14.dp!
+    ExpressiveCard(
+        modifier = modifier,
+        cornerRadius = 28.dp
+    ) {
         Column(
-            modifier = Modifier.padding(18.dp),
+            modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -771,13 +828,16 @@ private fun PresetDetailCard(
                 )
                 if (!activePreset.isRawMacro) {
                     FilledTonalButton(
-                        onClick = onShowNewTargetDialog,
+                        onClick = { onShowNewTargetDialog(addBtnRect) },
                         shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .height(32.dp)
+                            .captureOriginRect { addBtnRect = it }
                     ) {
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("添加", fontWeight = FontWeight.SemiBold)
+                        Text("添加", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     }
                 }
             }
@@ -805,7 +865,9 @@ private fun PresetDetailCard(
             if (activePreset.isRawMacro || activePreset.executionMode == ExecutionMode.SEQUENTIAL) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -839,13 +901,14 @@ private fun PresetDetailCard(
                         val isCustomLoop = activePreset.presetLoopCount !in listOf(0, 1, 3, 5)
                         FilterChip(
                             selected = isCustomLoop,
-                            onClick = onShowLoopCountDialog,
+                            onClick = { onShowLoopCountDialog(loopChipRect) },
                             label = {
                                 Text(
                                     text = if (isCustomLoop) "${activePreset.presetLoopCount}遍" else "自定义",
                                     maxLines = 1
                                 )
-                            }
+                            },
+                            modifier = Modifier.captureOriginRect { loopChipRect = it }
                         )
                     }
                 }
@@ -853,12 +916,12 @@ private fun PresetDetailCard(
 
             if (activePreset.isRawMacro) {
                 Surface(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(14.dp),
                     color = cs.surfaceContainerHigh,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(16.dp),
+                        modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
@@ -880,7 +943,7 @@ private fun PresetDetailCard(
                 }
             } else if (activePreset.targets.isEmpty()) {
                 Surface(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(14.dp),
                     color = cs.surfaceContainerHigh,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -888,7 +951,7 @@ private fun PresetDetailCard(
                         text = "暂无步骤，点击右上角「+ 添加」配置手势或子方案",
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant,
-                        modifier = Modifier.padding(16.dp)
+                        modifier = Modifier.padding(14.dp)
                     )
                 }
             } else {
@@ -907,7 +970,7 @@ private fun PresetDetailCard(
                                 onToggle = { enabled ->
                                     callbacks.onTogglePresetTargetEnabled(target.id, enabled)
                                 },
-                                onEdit = { onEditTarget(target) },
+                                onEdit = { origin -> onEditTarget(target, origin) },
                                 onDelete = { callbacks.onDeletePresetTarget(target.id) }
                             )
                         }
@@ -931,8 +994,8 @@ private fun PresetVerticalCarouselCard(
     screenWidthPx: Int,
     screenHeightPx: Int,
     onSelect: () -> Unit,
-    onToggleQuickTrigger: () -> Unit,
-    onRename: () -> Unit,
+    onToggleQuickTrigger: (Rect?) -> Unit,
+    onRename: (Rect?) -> Unit,
     onExportJson: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -942,9 +1005,10 @@ private fun PresetVerticalCarouselCard(
         animationSpec = tween(220),
         label = "presetVertCardBg"
     )
+    // Refined outer curvature: 20.dp unselected -> 27.dp selected (concentric with inner widgets!)
     val cornerRadius by animateDpAsState(
-        targetValue = if (isSelected) 30.dp else 18.dp,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
+        targetValue = if (isSelected) 27.dp else 20.dp,
+        animationSpec = spring(dampingRatio = 0.74f, stiffness = 420f),
         label = "presetVertCorner"
     )
     val shape = SmoothRoundedCornerShape(cornerRadius)
@@ -1019,6 +1083,7 @@ private fun PresetVerticalCarouselCard(
                 preset = preset,
                 allPresets = allPresets,
                 isSelected = isSelected,
+                cardCornerRadius = cornerRadius,
                 hasQuickTrigger = hasQuickTrigger,
                 canDelete = canDelete,
                 screenWidthPx = screenWidthPx,
@@ -1043,8 +1108,8 @@ private fun PresetStaticCard(
     screenWidthPx: Int,
     screenHeightPx: Int,
     onSelect: () -> Unit,
-    onToggleQuickTrigger: () -> Unit,
-    onRename: () -> Unit,
+    onToggleQuickTrigger: (Rect?) -> Unit,
+    onRename: (Rect?) -> Unit,
     onExportJson: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
@@ -1056,8 +1121,8 @@ private fun PresetStaticCard(
         label = "presetStaticCardBg"
     )
     val cornerRadius by animateDpAsState(
-        targetValue = if (isSelected) 30.dp else 18.dp,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
+        targetValue = if (isSelected) 27.dp else 20.dp,
+        animationSpec = spring(dampingRatio = 0.74f, stiffness = 420f),
         label = "presetStaticCorner"
     )
     val shape = SmoothRoundedCornerShape(cornerRadius)
@@ -1073,6 +1138,7 @@ private fun PresetStaticCard(
             preset = preset,
             allPresets = allPresets,
             isSelected = isSelected,
+            cardCornerRadius = cornerRadius,
             hasQuickTrigger = hasQuickTrigger,
             canDelete = canDelete,
             screenWidthPx = screenWidthPx,
@@ -1098,8 +1164,8 @@ private fun CarouselItemScope.PresetCarouselCard(
     screenWidthPx: Int,
     screenHeightPx: Int,
     onSelect: () -> Unit,
-    onToggleQuickTrigger: () -> Unit,
-    onRename: () -> Unit,
+    onToggleQuickTrigger: (Rect?) -> Unit,
+    onRename: (Rect?) -> Unit,
     onExportJson: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -1111,8 +1177,8 @@ private fun CarouselItemScope.PresetCarouselCard(
         label = "presetCarouselCardBg"
     )
     val cornerRadius by animateDpAsState(
-        targetValue = if (isSelected) 30.dp else 18.dp,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
+        targetValue = if (isSelected) 27.dp else 20.dp,
+        animationSpec = spring(dampingRatio = 0.74f, stiffness = 420f),
         label = "presetCarouselCorner"
     )
     // Material3 1.3.1's CarouselItemScope.maskClip forgets to key remember() on `shape`,
@@ -1144,6 +1210,7 @@ private fun CarouselItemScope.PresetCarouselCard(
             preset = preset,
             allPresets = allPresets,
             isSelected = isSelected,
+            cardCornerRadius = cornerRadius,
             hasQuickTrigger = hasQuickTrigger,
             canDelete = canDelete,
             screenWidthPx = screenWidthPx,
@@ -1162,19 +1229,38 @@ private fun androidx.compose.foundation.layout.BoxScope.PresetCardOverlayContent
     preset: ClickPreset,
     allPresets: List<ClickPreset>,
     isSelected: Boolean,
+    cardCornerRadius: Dp,
     hasQuickTrigger: Boolean,
     canDelete: Boolean,
     screenWidthPx: Int,
     screenHeightPx: Int,
     fadeModifier: Modifier,
-    onToggleQuickTrigger: () -> Unit,
-    onRename: () -> Unit,
+    onToggleQuickTrigger: (Rect?) -> Unit,
+    onRename: (Rect?) -> Unit,
     onExportJson: () -> Unit,
     onDelete: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
     val density = LocalDensity.current
     var cardMenuExpanded by remember { mutableStateOf(false) }
+    var menuPillRect by remember { mutableStateOf<Rect?>(null) }
+
+    // Exact concentric corner linkage:
+    // Unselected: outer=20.dp, inset=10.dp -> concentric inner=10.dp
+    // Selected:   outer=27.dp, inset=12.dp -> concentric inner=15.dp (exact match for 30.dp check circle & full pill!)
+    val morphFrac = ((cardCornerRadius - 20.dp) / 7.dp).coerceIn(0f, 1f)
+    val cornerInset = dpLerp(10.dp, 12.dp, morphFrac)
+    val concentricInnerR = (cardCornerRadius - cornerInset).coerceAtLeast(8.dp)
+    val pillCornerR = concentricInnerR.coerceAtMost(13.dp)
+    val pillShape = SmoothRoundedCornerShape(pillCornerR)
+
+    val isDarkSurface = cs.surface.luminance() < 0.5f
+    val softBadgeBg = if (isDarkSurface) {
+        lerp(cs.surfaceContainerHighest, cs.primaryContainer, 0.34f)
+    } else {
+        lerp(cs.surfaceContainerLowest, cs.primaryContainer, 0.50f)
+    }
+    val softBadgeFg = lerp(cs.onPrimaryContainer, cs.onSurfaceVariant, 0.42f)
 
     PresetMiniCanvas(
         preset = preset,
@@ -1185,29 +1271,29 @@ private fun androidx.compose.foundation.layout.BoxScope.PresetCardOverlayContent
         drawOuterFrame = false
     )
 
-    // Top-right Files-by-Google vertical oval pill 3-dot button (rich soft dynamic tint, never white)
+    // Top-right compact 3-dot capsule (shortened height 28.dp, softer tint, concentric corner morphing)
     Box(
         modifier = Modifier
             .align(Alignment.TopEnd)
-            .padding(top = 9.dp, end = 9.dp)
+            .padding(top = cornerInset, end = cornerInset)
             .then(fadeModifier)
     ) {
-        val pillBg = lerp(cs.primaryContainer, cs.primary, 0.14f)
         Surface(
-            shape = CircleShape,
-            color = pillBg,
-            contentColor = cs.onPrimaryContainer,
+            shape = pillShape,
+            color = softBadgeBg,
+            contentColor = softBadgeFg,
             modifier = Modifier
-                .width(24.dp)
-                .height(34.dp)
-                .clip(CircleShape)
+                .width(26.dp)
+                .height(28.dp)
+                .captureOriginRect { menuPillRect = it }
+                .clip(pillShape)
                 .clickable { cardMenuExpanded = true }
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = Icons.Rounded.MoreVert,
                     contentDescription = "方案操作",
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(16.dp)
                 )
             }
         }
@@ -1225,14 +1311,14 @@ private fun androidx.compose.foundation.layout.BoxScope.PresetCardOverlayContent
                 },
                 onClick = {
                     cardMenuExpanded = false
-                    onToggleQuickTrigger()
+                    onToggleQuickTrigger(menuPillRect)
                 }
             )
             DropdownMenuItem(
                 text = { Text("重命名") },
                 onClick = {
                     cardMenuExpanded = false
-                    onRename()
+                    onRename(menuPillRect)
                 }
             )
             DropdownMenuItem(
@@ -1254,7 +1340,7 @@ private fun androidx.compose.foundation.layout.BoxScope.PresetCardOverlayContent
         }
     }
 
-    // Bottom-right Gmail-style 3D flip badge: unselected preset name -> flips around bottom-right axis into checkmark circle
+    // Bottom-right Gmail-style 3D flip badge: unselected concentric name pill -> flips into concentric 30.dp check circle
     val flipRotation by animateFloatAsState(
         targetValue = if (isSelected) 180f else 0f,
         animationSpec = spring(dampingRatio = 0.76f, stiffness = 360f),
@@ -1268,20 +1354,19 @@ private fun androidx.compose.foundation.layout.BoxScope.PresetCardOverlayContent
     Box(
         modifier = Modifier
             .align(Alignment.BottomEnd)
-            .padding(start = 9.dp, end = 9.dp, bottom = 9.dp)
+            .padding(start = cornerInset, end = cornerInset, bottom = cornerInset)
             .then(fadeModifier),
         contentAlignment = Alignment.BottomEnd
     ) {
         if (flipRotation <= 90f) {
-            val badgeBg = lerp(cs.primaryContainer, cs.primary, 0.14f)
             Surface(
-                shape = if (isLongName) RoundedCornerShape(12.dp) else CircleShape,
-                color = badgeBg,
-                contentColor = cs.onPrimaryContainer,
+                shape = pillShape,
+                color = softBadgeBg,
+                contentColor = softBadgeFg,
                 modifier = Modifier
-                    .heightIn(min = 28.dp)
+                    .heightIn(min = 26.dp)
                     .graphicsLayer {
-                        val checkHalfPx = with(density) { 16.dp.toPx() }
+                        val checkHalfPx = with(density) { 15.dp.toPx() }
                         val pivotX = if (size.width > 1f) {
                             (1f - checkHalfPx / size.width).coerceIn(0.5f, 0.94f)
                         } else {
@@ -1309,7 +1394,7 @@ private fun androidx.compose.foundation.layout.BoxScope.PresetCardOverlayContent
                         } else {
                             MaterialTheme.typography.labelMedium
                         },
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.SemiBold,
                         textAlign = TextAlign.Center,
                         maxLines = if (isLongName) 2 else 1,
                         softWrap = isLongName,
@@ -1318,12 +1403,13 @@ private fun androidx.compose.foundation.layout.BoxScope.PresetCardOverlayContent
                 }
             }
         } else {
+            // 30.dp diameter = 15.dp radius + 12.dp inset = 27.dp outer corner (exact concentricity!)
             Surface(
                 shape = CircleShape,
                 color = cs.primary,
                 contentColor = cs.onPrimary,
                 modifier = Modifier
-                    .size(32.dp)
+                    .size(30.dp)
                     .graphicsLayer {
                         rotationY = flipRotation - 180f
                         cameraDistance = 12f * density.density
@@ -1333,7 +1419,7 @@ private fun androidx.compose.foundation.layout.BoxScope.PresetCardOverlayContent
                     Icon(
                         imageVector = Icons.Rounded.Check,
                         contentDescription = "已选中",
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                 }
             }
@@ -1350,7 +1436,7 @@ private fun TargetRowCard(
     isFirst: Boolean,
     isLast: Boolean,
     onToggle: (Boolean) -> Unit,
-    onEdit: () -> Unit,
+    onEdit: (Rect?) -> Unit,
     onDelete: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
@@ -1362,6 +1448,7 @@ private fun TargetRowCard(
     } else null
 
     var cardWidthPx by remember { mutableIntStateOf(0) }
+    var rowBounds by remember { mutableStateOf<Rect?>(null) }
     val offsetX = remember { Animatable(0f) }
     var isDismissing by remember { mutableStateOf(false) }
 
@@ -1401,13 +1488,14 @@ private fun TargetRowCard(
         label = "swipeCapsuleScaleY"
     )
     val isSwiping = absOffset > 6f
+    // Outer card corner = 28.dp, padding = 14.dp -> exact concentric outer list corner = 14.dp!
     val topCorner by animateDpAsState(
-        targetValue = if (isSwiping || isFirst) 20.dp else 4.dp,
+        targetValue = if (isSwiping || isFirst) 14.dp else 4.dp,
         animationSpec = spring(dampingRatio = 0.78f, stiffness = 480f),
         label = "swipeTopCorner"
     )
     val bottomCorner by animateDpAsState(
-        targetValue = if (isSwiping || isLast) 20.dp else 4.dp,
+        targetValue = if (isSwiping || isLast) 14.dp else 4.dp,
         animationSpec = spring(dampingRatio = 0.78f, stiffness = 480f),
         label = "swipeBottomCorner"
     )
@@ -1430,6 +1518,7 @@ private fun TargetRowCard(
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .captureOriginRect { rowBounds = it }
             .onSizeChanged { cardWidthPx = it.width }
     ) {
         // Gmail / Material 3 Expressive capsule scaling delete background
@@ -1509,12 +1598,12 @@ private fun TargetRowCard(
                         }
                     }
                 )
-                .clickable(enabled = !isDismissing && absOffset < 4f, onClick = onEdit)
+                .clickable(enabled = !isDismissing && absOffset < 4f) { onEdit(rowBounds) }
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -1525,21 +1614,43 @@ private fun TargetRowCard(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(
-                            text = "#${target.index}",
-                            style = MaterialTheme.typography.labelMedium,
+                            text = "${target.index}",
+                            style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = if (target.enabled) cs.onPrimary else cs.onSurfaceVariant
                         )
                     }
                 }
 
+                val typeTitle = when (target.actionType) {
+                    ActionType.SWIPE -> "滑动"
+                    ActionType.HOLD -> if (!isConcurrent && target.pressDurationMs <= 120L && target.repeatCount >= 1) {
+                        "按住点击"
+                    } else {
+                        "长按"
+                    }
+                    ActionType.SUB_PRESET -> "并发方案"
+                    ActionType.TAP -> "连点"
+                }
+                val repeatSuffix = if (target.repeatCount > 0) " · ${target.repeatCount}次" else ""
+                val detailSubtitle = when (target.actionType) {
+                    ActionType.SWIPE ->
+                        "(${target.x.roundToInt()}, ${target.y.roundToInt()}) → (${target.endX.roundToInt()}, ${target.endY.roundToInt()}) · ${formatMsShort(target.swipeDurationMs)}$repeatSuffix"
+                    ActionType.HOLD ->
+                        "(${target.x.roundToInt()}, ${target.y.roundToInt()}) · 按住 ${formatMsShort(target.pressDurationMs)}$repeatSuffix"
+                    ActionType.SUB_PRESET ->
+                        "${refPreset?.name ?: "未找到方案"} · ${formatMsShort(target.subDurationMs)}$repeatSuffix"
+                    ActionType.TAP ->
+                        "(${target.x.roundToInt()}, ${target.y.roundToInt()})$repeatSuffix"
+                }
+
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         when (target.actionType) {
                             ActionType.SWIPE -> Icon(
@@ -1568,27 +1679,29 @@ private fun TargetRowCard(
                             )
                         }
                         Text(
-                            text = when (target.actionType) {
-                                ActionType.SWIPE -> "滑动 (${target.x.roundToInt()},${target.y.roundToInt()})→(${target.endX.roundToInt()},${target.endY.roundToInt()})"
-                                ActionType.HOLD -> if (!isConcurrent && target.pressDurationMs <= 120L && target.repeatCount >= 1) {
-                                    "按住点击 (${target.x.roundToInt()},${target.y.roundToInt()})"
-                                } else {
-                                    "长按 (${target.x.roundToInt()},${target.y.roundToInt()})"
-                                }
-                                ActionType.SUB_PRESET -> "并发方案 · ${refPreset?.name ?: "未找到方案"}"
-                                ActionType.TAP -> "连点 (${target.x.roundToInt()},${target.y.roundToInt()})"
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
+                            text = typeTitle,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    Text(
+                        text = detailSubtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontSize = 12.sp,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     if (hasSeamlessHandoff && !isConcurrent) {
                         Surface(
                             shape = CircleShape,
                             color = cs.secondaryContainer,
-                            contentColor = cs.onSecondaryContainer
+                            contentColor = cs.onSecondaryContainer,
+                            modifier = Modifier.padding(top = 2.dp)
                         ) {
                             Text(
                                 text = "不断触衔接下步",
@@ -1614,7 +1727,8 @@ private fun QuickTriggerConfigDialog(
     preset: ClickPreset,
     initialConfig: PresetQuickTriggerConfig,
     onDismiss: () -> Unit,
-    onConfirm: (PresetQuickTriggerConfig) -> Unit
+    onConfirm: (PresetQuickTriggerConfig) -> Unit,
+    originRect: Rect? = null
 ) {
     val cs = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
@@ -1622,9 +1736,11 @@ private fun QuickTriggerConfigDialog(
     var sizeDp by remember(preset.id) { mutableIntStateOf(initialConfig.sizeDp) }
     var shapeMode by remember(preset.id) { mutableIntStateOf(initialConfig.shapeMode) }
 
-    AlertDialog(
+    PredictiveOriginDialog(
+        visible = true,
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(26.dp),
+        originRect = originRect,
+        cornerRadius = 28.dp,
         title = {
             Text(
                 text = "悬浮触发键 · ${preset.name}",
@@ -1701,6 +1817,7 @@ private fun QuickTriggerConfigDialog(
             }
         },
         confirmButton = {
+            val dismiss = LocalPopupDismiss.current ?: onDismiss
             Button(
                 onClick = {
                     onConfirm(
@@ -1712,6 +1829,7 @@ private fun QuickTriggerConfigDialog(
                             normY = initialConfig.normY
                         )
                     )
+                    dismiss()
                 },
                 shape = CircleShape
             ) {
@@ -1719,7 +1837,8 @@ private fun QuickTriggerConfigDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            val dismiss = LocalPopupDismiss.current ?: onDismiss
+            TextButton(onClick = dismiss) {
                 Text("取消")
             }
         }
@@ -1740,10 +1859,14 @@ private fun PresetAddSpeedDial(
     onToggle: () -> Unit,
     onRecord: () -> Unit,
     onRawMacroRecord: () -> Unit,
-    onManual: () -> Unit,
-    onScript: () -> Unit,
+    onManual: (Rect?) -> Unit,
+    onScript: (Rect?) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var fabBtnRect by remember { mutableStateOf<Rect?>(null) }
+    var manualItemRect by remember { mutableStateOf<Rect?>(null) }
+    var scriptItemRect by remember { mutableStateOf<Rect?>(null) }
+
     ExpressiveFloatingActionButtonMenu(
         expanded = expanded,
         horizontalAlignment = Alignment.End,
@@ -1755,7 +1878,8 @@ private fun PresetAddSpeedDial(
                 initialSize = 58.dp,
                 finalSize = 48.dp,
                 initialCornerRadius = 18.dp,
-                finalCornerRadius = 24.dp
+                finalCornerRadius = 24.dp,
+                modifier = Modifier.captureOriginRect { fabBtnRect = it }
             ) { progress, iconColor ->
                 val p = progress()
                 val iconSize = dpLerp(26.dp, 22.dp, p.coerceIn(0f, 1f))
@@ -1771,7 +1895,8 @@ private fun PresetAddSpeedDial(
         }
     ) {
         ExpressiveFabMenuItem(
-            onClick = onScript,
+            onClick = { onScript(scriptItemRect ?: fabBtnRect) },
+            modifier = Modifier.captureOriginRect { scriptItemRect = it },
             icon = {
                 Icon(
                     painter = painterResource(R.drawable.ic_terminal),
@@ -1782,7 +1907,8 @@ private fun PresetAddSpeedDial(
             text = { Text("脚本", maxLines = 1) }
         )
         ExpressiveFabMenuItem(
-            onClick = onManual,
+            onClick = { onManual(manualItemRect ?: fabBtnRect) },
+            modifier = Modifier.captureOriginRect { manualItemRect = it },
             icon = {
                 Icon(
                     imageVector = Icons.Rounded.Edit,

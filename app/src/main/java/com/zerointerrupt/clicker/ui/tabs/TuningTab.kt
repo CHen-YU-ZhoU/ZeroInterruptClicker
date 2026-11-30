@@ -145,7 +145,7 @@ private fun ClickTuningCard(
     val cs = MaterialTheme.colorScheme
     ExpressiveCard(modifier = modifier) {
         Column(
-            modifier = Modifier.padding(18.dp),
+            modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Row(
@@ -246,7 +246,7 @@ private fun InteractionTuningCard(
     val cs = MaterialTheme.colorScheme
     ExpressiveCard(modifier = modifier) {
         Column(
-            modifier = Modifier.padding(18.dp),
+            modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(

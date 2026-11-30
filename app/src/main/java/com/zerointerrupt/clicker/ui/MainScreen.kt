@@ -54,6 +54,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -81,6 +82,7 @@ fun MainScreen(
 ) {
     var currentTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
     var showWizardSheet by rememberSaveable { mutableStateOf(false) }
+    var wizardOriginRect by remember { mutableStateOf<Rect?>(null) }
     val cs = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
 
@@ -164,7 +166,10 @@ fun MainScreen(
                             currentTab = currentTab,
                             state = state,
                             callbacks = callbacks,
-                            onOpenSetupWizard = { showWizardSheet = true }
+                            onOpenSetupWizard = { origin ->
+                                wizardOriginRect = origin
+                                showWizardSheet = true
+                            }
                         )
                     }
                 }
@@ -194,7 +199,10 @@ fun MainScreen(
                         currentTab = currentTab,
                         state = state,
                         callbacks = callbacks,
-                        onOpenSetupWizard = { showWizardSheet = true }
+                        onOpenSetupWizard = { origin ->
+                            wizardOriginRect = origin
+                            showWizardSheet = true
+                        }
                     )
                 }
             }
@@ -205,6 +213,7 @@ fun MainScreen(
         SetupWizardBottomSheet(
             state = state,
             callbacks = callbacks,
+            originRect = wizardOriginRect,
             onDismiss = { showWizardSheet = false }
         )
     }
@@ -378,7 +387,7 @@ private fun TabContentHost(
     currentTab: MainTab,
     state: MainUiState,
     callbacks: MainScreenCallbacks,
-    onOpenSetupWizard: () -> Unit
+    onOpenSetupWizard: (Rect?) -> Unit
 ) {
     Crossfade(
         targetState = currentTab,

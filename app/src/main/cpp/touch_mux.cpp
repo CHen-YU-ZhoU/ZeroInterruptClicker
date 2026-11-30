@@ -415,9 +415,22 @@ std::vector<std::string> TouchMuxEngine::findVolumeDownKeyDevices() {
 
 bool TouchMuxEngine::hasActivePhysicalTouch(int fd, const DeviceDesc& desc) {
     std::array<uint8_t, kBitFieldBytes(KEY_MAX)> keyState {};
-    if (ioctl(fd, EVIOCGKEY(keyState.size()), keyState.data()) >= 0 &&
-        testBit(keyState, BTN_TOUCH)) {
-        return true;
+    if (ioctl(fd, EVIOCGKEY(keyState.size()), keyState.data()) >= 0) {
+        if (testBit(keyState, BTN_TOUCH) || testBit(keyState, BTN_TOOL_FINGER)) {
+            return true;
+        }
+#ifdef BTN_TOOL_DOUBLETAP
+        if (testBit(keyState, BTN_TOOL_DOUBLETAP)) return true;
+#endif
+#ifdef BTN_TOOL_TRIPLETAP
+        if (testBit(keyState, BTN_TOOL_TRIPLETAP)) return true;
+#endif
+#ifdef BTN_TOOL_QUADTAP
+        if (testBit(keyState, BTN_TOOL_QUADTAP)) return true;
+#endif
+#ifdef BTN_TOOL_QUINTTAP
+        if (testBit(keyState, BTN_TOOL_QUINTTAP)) return true;
+#endif
     }
     if (desc.isTypeB) {
         const int slots = std::clamp(desc.slotCount, 1, kMaxPhysSlots);
@@ -434,18 +447,30 @@ bool TouchMuxEngine::hasActivePhysicalTouch(int fd, const DeviceDesc& desc) {
                     return true;
                 }
             }
+        } else {
+            struct input_absinfo absTrack {};
+            if (ioctl(fd, EVIOCGABS(ABS_MT_TRACKING_ID), &absTrack) == 0 && absTrack.value >= 0) {
+                return true;
+            }
         }
     }
     return false;
 }
 
-void TouchMuxEngine::waitForPhysicalTouchIdle(int fd, const DeviceDesc& desc, int maxWaitMs) {
+bool TouchMuxEngine::waitForPhysicalTouchIdle(int fd,
+                                              const DeviceDesc& desc,
+                                              int maxWaitMs,
+                                              int quietWindowMs) {
     if (fd < 0 || maxWaitMs <= 0) {
-        return;
+        return true;
     }
+    const int safeQuietMs = std::clamp(quietWindowMs, 10, maxWaitMs);
+    const int64_t quietNs = static_cast<int64_t>(safeQuietMs) * 1000000LL;
     const int64_t deadlineNs =
         nowMonotonicNs() + static_cast<int64_t>(maxWaitMs) * 1000000LL;
-    bool sawActive = false;
+
+    bool sawActiveOrEvents = false;
+    int64_t quietStartNs = 0;
     struct input_event drainBuf[64];
 
     for (;;) {
@@ -454,34 +479,46 @@ void TouchMuxEngine::waitForPhysicalTouchIdle(int fd, const DeviceDesc& desc, in
             drainedAny = true;
         }
 
-        if (!hasActivePhysicalTouch(fd, desc)) {
-            if (sawActive || drainedAny) {
-                // Give Android InputReader / SpotController a brief window to consume the final UP/SYN_REPORT
-                usleep(20000);
-                while (read(fd, drainBuf, sizeof(drainBuf)) > 0) {
-                }
-                if (hasActivePhysicalTouch(fd, desc)) {
-                    sawActive = true;
-                    continue;
-                }
-                LOGI("Physical touchscreen %s reached idle before EVIOCGRAB.", desc.path.c_str());
+        const bool activeNow = hasActivePhysicalTouch(fd, desc);
+        const int64_t nowNs = nowMonotonicNs();
+
+        if (activeNow || drainedAny) {
+            sawActiveOrEvents = true;
+            quietStartNs = 0;
+        } else {
+            if (quietStartNs == 0) {
+                quietStartNs = nowNs;
             }
-            break;
+            const int64_t elapsedQuietNs = nowNs - quietStartNs;
+            if (elapsedQuietNs >= quietNs) {
+                if (sawActiveOrEvents) {
+                    LOGI("Physical touchscreen %s reached idle (%dms quiet) before EVIOCGRAB.",
+                         desc.path.c_str(), safeQuietMs);
+                }
+                return true;
+            }
         }
 
-        sawActive = true;
-        const int64_t nowNs = nowMonotonicNs();
         if (nowNs >= deadlineNs) {
-            LOGW("Timed out waiting %dms for physical touchscreen %s to become idle before EVIOCGRAB.",
-                 maxWaitMs, desc.path.c_str());
-            break;
+            LOGW("Timed out waiting %dms for physical touchscreen %s to become idle (active=%d) before EVIOCGRAB.",
+                 maxWaitMs, desc.path.c_str(), activeNow ? 1 : 0);
+            return !activeNow;
         }
-        const int64_t remMs = (deadlineNs - nowNs + 999999LL) / 1000000LL;
-        const int pollMs = static_cast<int>(std::min<int64_t>(remMs, 20LL));
+
+        int64_t waitNs = deadlineNs - nowNs;
+        if (quietStartNs > 0) {
+            const int64_t remQuietNs = quietNs - (nowNs - quietStartNs);
+            if (remQuietNs > 0 && remQuietNs < waitNs) {
+                waitNs = remQuietNs;
+            }
+        } else {
+            waitNs = std::min<int64_t>(waitNs, 20000000LL);
+        }
+        const int pollMs = static_cast<int>(std::max<int64_t>(1LL, (waitNs + 999999LL) / 1000000LL));
         struct pollfd pfd {};
         pfd.fd = fd;
         pfd.events = POLLIN;
-        poll(&pfd, 1, std::max(1, pollMs));
+        poll(&pfd, 1, pollMs);
     }
 }
 
@@ -1922,7 +1959,7 @@ int TouchMuxEngine::initAndGrab(int displayW,
             break;
     }
 
-    waitForPhysicalTouchIdle(physFd_, desc, 800);
+    waitForPhysicalTouchIdle(physFd_, desc, 1500, 60);
 
     if (ioctl(physFd_, EVIOCGRAB, 1) < 0) {
         int err = errno;
@@ -1930,6 +1967,7 @@ int TouchMuxEngine::initAndGrab(int displayW,
             LOGW("EVIOCGRAB hit EBUSY on %s; cleaning orphans and retrying once...", desc.path.c_str());
             cleanupOrphanProcesses();
             usleep(150000);
+            waitForPhysicalTouchIdle(physFd_, desc, 800, 60);
             if (ioctl(physFd_, EVIOCGRAB, 1) == 0) {
                 err = 0;
             } else {
@@ -4225,7 +4263,7 @@ bool TouchMuxEngine::startRecording(int displayW,
 
     // Verify no process currently holds an exclusive EVIOCGRAB on this touchscreen node; otherwise
     // kernel evdev_events() routes all touches solely to the grab holder and fd reads nothing.
-    waitForPhysicalTouchIdle(fd, desc, 500);
+    waitForPhysicalTouchIdle(fd, desc, 800, 60);
     if (ioctl(fd, EVIOCGRAB, 1) < 0) {
         int grabErr = errno;
         if (grabErr == EBUSY) {
@@ -4233,6 +4271,7 @@ bool TouchMuxEngine::startRecording(int displayW,
                  desc.path.c_str());
             cleanupOrphanProcesses();
             usleep(150000);
+            waitForPhysicalTouchIdle(fd, desc, 500, 60);
             if (ioctl(fd, EVIOCGRAB, 1) == 0) {
                 ioctl(fd, EVIOCGRAB, 0);
                 grabErr = 0;

@@ -138,6 +138,7 @@ data class MainScreenCallbacks(
     val onDynamicColorChange: (Boolean) -> Unit,
     val onColorSaturationBoostChange: (Float, Boolean) -> Unit,
     val onColorLightnessBoostChange: (Float, Boolean) -> Unit,
+    val onApplyColorTuning: (Float, Float) -> Unit,
     val onResetColorTuning: () -> Unit,
     val onShowPresetQuickTrigger: (PresetQuickTriggerConfig) -> Unit,
     val onHidePresetQuickTrigger: (String) -> Unit,

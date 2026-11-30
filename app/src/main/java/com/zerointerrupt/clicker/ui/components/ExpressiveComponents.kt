@@ -62,6 +62,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -104,7 +105,8 @@ fun <T> ExpressiveConnectedGroup(
     selectedValue: T,
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
-    height: Dp = 44.dp
+    height: Dp = 44.dp,
+    onOptionPositioned: ((T, Rect) -> Unit)? = null
 ) {
     val cs = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
@@ -165,6 +167,13 @@ fun <T> ExpressiveConnectedGroup(
                 modifier = Modifier
                     .weight(1f)
                     .height(height)
+                    .then(
+                        if (onOptionPositioned != null) {
+                            Modifier.captureOriginRect { rect -> onOptionPositioned(option.value, rect) }
+                        } else {
+                            Modifier
+                        }
+                    )
                     .graphicsLayer {
                         scaleX = pressScale
                         scaleY = pressScale
@@ -450,7 +459,7 @@ fun ExpressiveSlider(
 fun ExpressiveCard(
     modifier: Modifier = Modifier,
     containerColor: Color? = null,
-    cornerRadius: Dp = 24.dp,
+    cornerRadius: Dp = 28.dp,
     tonalElevation: Dp = 0.dp,
     shadowElevation: Dp = 0.dp,
     border: BorderStroke? = null,
@@ -488,6 +497,7 @@ fun StickyBlurredPageHeader(
     modifier: Modifier = Modifier,
     menuActions: List<OverflowMenuAction> = emptyList(),
     showMenuAlertDot: Boolean = false,
+    onMenuAnchorCaptured: ((Rect) -> Unit)? = null,
     trailingAction: (@Composable () -> Unit)? = null
 ) {
     val cs = MaterialTheme.colorScheme
@@ -529,6 +539,7 @@ fun StickyBlurredPageHeader(
             title = title,
             menuActions = menuActions,
             showMenuAlertDot = showMenuAlertDot,
+            onMenuAnchorCaptured = onMenuAnchorCaptured,
             trailingAction = trailingAction,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
         )
@@ -545,6 +556,7 @@ fun PageTopHeader(
     modifier: Modifier = Modifier,
     menuActions: List<OverflowMenuAction> = emptyList(),
     showMenuAlertDot: Boolean = false,
+    onMenuAnchorCaptured: ((Rect) -> Unit)? = null,
     trailingAction: (@Composable () -> Unit)? = null
 ) {
     val cs = MaterialTheme.colorScheme
@@ -574,7 +586,13 @@ fun PageTopHeader(
                 trailingAction()
             }
             if (menuActions.isNotEmpty()) {
-                Box {
+                Box(
+                    modifier = if (onMenuAnchorCaptured != null) {
+                        Modifier.captureOriginRect(onMenuAnchorCaptured)
+                    } else {
+                        Modifier
+                    }
+                ) {
                     IconButton(onClick = { menuExpanded = true }) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
