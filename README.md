@@ -44,14 +44,13 @@ flowchart LR
 ## 环境要求与构建方法
 
 ### 运行环境
-- **系统版本**：Android 8.0 及以上（`minSdk = 26`，`targetSdk = 35`），推荐 Android 12+ 以体验完整 Material You 动态取色。
+- **系统版本**：Android 8.0 及以上（`minSdk = 26`，`targetSdk = 35`），推荐 Android 12+ 以体验完整 Material You 动态取色。部分联想平板设备由于坐标映射错误需要把注入后端切换成hybrid才能正常使用（实验室>版本号>硬件监控>注入后端），部分华为设备（非 Root）由于对 Shizuku做了防触控窃听限制，在shizuku方案下不可用
 - **前置权限与建议配置**：
   1. 悬浮窗显示权限（`SYSTEM_ALERT_WINDOW`）；
   2. 已安装并激活 **Shizuku**（无线调试 / ADB 模式或 Root 模式均可），并对本应用授权；
   3. Android 13+ 建议开启通知权限（`POST_NOTIFICATIONS`）以稳定显示前台服务通知；
   4. 建议忽略电池优化（`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`）设为「无限制」，避免后台保活与定时触发被系统省电策略限制。
-  5. 部分联想平板设备由于坐标映射错误需要把注入后端切换成hybrid才能正常使用（实验室>版本号>硬件监控>注入后端）
-  6. 部分华为设备（非 Root）由于对 Shizuku做了防触控窃听限制，在shizuku方案下不可用
+
 ### 本地源码编译
 - **构建工具链**：JDK 17、Gradle `9.3.1`、AGP `9.1.0`、NDK `28.2.13676358`（`arm64-v8a` / `x86_64`）。
 - 克隆仓库并在 `local.properties` 配置本地 `sdk.dir` 后执行：
