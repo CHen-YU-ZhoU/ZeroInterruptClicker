@@ -3458,6 +3458,34 @@ void TouchMuxEngine::handlePhysicalEvents() {
 
             // Type-B physical touchscreen handling
             if (ev.type == EV_SYN) {
+                if (ev.code == SYN_MT_REPORT) {
+                    // Huawei/Honor input_mt_wrapper may advertise ABS_MT_SLOT in capabilities
+                    // while emitting Type-A SYN_MT_REPORT frames at runtime. Switch dynamically.
+                    LOGW("Detected runtime SYN_MT_REPORT on Type-B device (%s); switching to Type-A parser.",
+                         deviceDesc_.name.c_str());
+                    for (int p = 0; p < kMaxPhysSlots; ++p) {
+                        int u = physToMuxSlot_[p];
+                        if (u >= 0) {
+                            emitSlotUp(u);
+                            physToMuxSlot_[p] = -1;
+                        }
+                        if (engTriggerSlots_[p].active) {
+                            engPhysPendingUp_[p] = true;
+                        }
+                    }
+                    deviceDesc_.isTypeB = false;
+                    typeAFrameContacts_.clear();
+                    typeACurrent_ = TypeAContact{};
+                    if (engPhysRawX_[physCurrentSlot_] != 0 || engPhysRawY_[physCurrentSlot_] != 0) {
+                        TypeAContact c{};
+                        c.hasX = true;
+                        c.hasY = true;
+                        c.x = engPhysRawX_[physCurrentSlot_];
+                        c.y = engPhysRawY_[physCurrentSlot_];
+                        typeAFrameContacts_.push_back(c);
+                    }
+                    continue;
+                }
                 if (ev.code == SYN_REPORT) {
                     processEngineTriggerSynFrame(nowMonotonicNs());
                     emitSyncAndFlush();
@@ -3480,6 +3508,20 @@ void TouchMuxEngine::handlePhysicalEvents() {
             }
 
             if (ev.type == EV_KEY) {
+                if (ev.code == BTN_TOUCH && ev.value == 0) {
+                    // Fallback release for drivers (e.g. Huawei input_mt_wrapper) that lift
+                    // fingers via BTN_TOUCH=0 without emitting ABS_MT_TRACKING_ID=-1.
+                    for (int p = 0; p < kMaxPhysSlots; ++p) {
+                        int u = physToMuxSlot_[p];
+                        if (u >= 0) {
+                            emitSlotUp(u);
+                            physToMuxSlot_[p] = -1;
+                        }
+                        if (engTriggerSlots_[p].active || engPhysPendingDown_[p]) {
+                            engPhysPendingUp_[p] = true;
+                        }
+                    }
+                }
                 continue;
             }
 

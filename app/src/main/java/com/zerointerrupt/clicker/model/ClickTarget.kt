@@ -532,7 +532,7 @@ data class ClickGlobalSettings(
         const val THEME_DARK = 2
 
         const val BASE_COLOR_SATURATION_OFFSET = 0.03f
-        const val BASE_COLOR_LIGHTNESS_OFFSET = -0.01f
+        const val BASE_COLOR_LIGHTNESS_OFFSET = -0.02f
 
         const val DEFAULT_COLOR_SATURATION_BOOST = 0.0f
         const val MIN_COLOR_SATURATION_BOOST = -0.25f

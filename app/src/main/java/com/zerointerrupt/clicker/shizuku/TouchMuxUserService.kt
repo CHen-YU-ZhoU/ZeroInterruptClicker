@@ -1438,6 +1438,164 @@ class TouchMuxUserService() : ITouchMuxService.Stub() {
         }
     }
 
+    override fun captureTouchEvents(
+        durationSec: Int,
+        touchNodeHint: String?,
+        compact: Boolean
+    ): String {
+        val safeSec = durationSec.coerceIn(2, 8)
+        val nativeInfo = if (nativeLoaded.get()) {
+            try { nativeGetTouchDeviceInfo() } catch (_: Throwable) { "" }
+        } else ""
+        val effectiveInfo = touchNodeHint?.trim().orEmpty().ifBlank { nativeInfo }
+        val nodePath = Regex("/dev/input/event\\d+").find(effectiveInfo)?.value
+
+        val sb = StringBuilder(if (compact) 512 else 4096)
+        if (compact) {
+            sb.appendLine("D:${Build.MANUFACTURER} ${Build.MODEL} A${Build.VERSION.RELEASE}")
+            sb.appendLine("N:${effectiveInfo.ifBlank { nodePath ?: "?" }}")
+        } else {
+            sb.appendLine("=== ZeroInterrupt Touch Capture ===")
+            sb.appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})")
+            sb.appendLine("Android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
+            val hwVer = getSystemProperty("hw_sc.build.platform.version")
+                .ifBlank { getSystemProperty("ro.build.version.emui") }
+                .ifBlank { getSystemProperty("ro.build.version.magic") }
+            if (hwVer.isNotBlank()) sb.appendLine("ROM: $hwVer")
+            sb.appendLine("TouchNode: ${effectiveInfo.ifBlank { "<unknown>" }}")
+        }
+
+        // 1. Capture capabilities
+        try {
+            val lpCmd = if (nodePath != null) listOf("/system/bin/getevent", "-lp", nodePath)
+            else listOf("/system/bin/getevent", "-lp")
+            val proc = ProcessBuilder(lpCmd).redirectErrorStream(true).start()
+            val rawCaps = ArrayList<String>(64)
+            val reader = Thread {
+                try {
+                    proc.inputStream.bufferedReader().useLines { seq ->
+                        for (line in seq) {
+                            if (rawCaps.size < 80) rawCaps.add(line)
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+            reader.start()
+            if (!proc.waitFor(2, TimeUnit.SECONDS)) proc.destroyForcibly()
+            reader.join(500)
+
+            if (compact) {
+                fun findMax(token: String): String? {
+                    val line = rawCaps.firstOrNull { it.contains(token) } ?: return null
+                    return Regex("max\\s+(\\d+)").find(line)?.groupValues?.getOrNull(1) ?: "Y"
+                }
+                val capsParts = ArrayList<String>(6)
+                findMax("ABS_MT_SLOT")?.let { capsParts.add("S=$it") }
+                findMax("ABS_MT_TRACKING_ID")?.let { capsParts.add("T=$it") }
+                findMax("ABS_MT_POSITION_X")?.let { capsParts.add("X=$it") }
+                findMax("ABS_MT_POSITION_Y")?.let { capsParts.add("Y=$it") }
+                if (rawCaps.any { it.contains("BTN_TOUCH") }) capsParts.add("BTN=1")
+                if (rawCaps.any { it.contains("INPUT_PROP_DIRECT") }) capsParts.add("DIR=1")
+                sb.appendLine("C:${capsParts.joinToString(" ").ifBlank { "none" }}")
+            } else {
+                sb.appendLine("--- Capabilities ---")
+                rawCaps.forEach { sb.appendLine(it) }
+            }
+        } catch (t: Throwable) {
+            sb.appendLine("Caps err: ${t.message}")
+        }
+
+        // 2. Capture live raw evdev events
+        try {
+            val ltCmd = if (nodePath != null) listOf("/system/bin/getevent", "-lt", nodePath)
+            else listOf("/system/bin/getevent", "-lt")
+            val proc = ProcessBuilder(ltCmd).redirectErrorStream(true).start()
+            val rawLines = ArrayList<String>(200)
+            val maxRaw = if (compact) 260 else 160
+            val reader = Thread {
+                try {
+                    proc.inputStream.bufferedReader().useLines { seq ->
+                        for (line in seq) {
+                            if (rawLines.size < maxRaw) {
+                                rawLines.add(line)
+                            } else {
+                                break
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+            reader.start()
+            proc.waitFor(safeSec.toLong(), TimeUnit.SECONDS)
+            proc.destroyForcibly()
+            reader.join(600)
+
+            if (compact) {
+                sb.appendLine("E:")
+                val frameTokens = ArrayList<String>(8)
+                var moveOnlyStreak = 0
+                var framesEmitted = 0
+                for (raw in rawLines) {
+                    val cleaned = raw
+                        .replace(Regex("^\\[\\s*[0-9.]+\\]\\s*"), "")
+                        .replace(Regex("/dev/input/event\\d+:\\s*"), "")
+                        .trim()
+                    val parts = cleaned.split(Regex("\\s+"))
+                    if (parts.size < 3) continue
+                    val code = parts[1]
+                    val value = parts[2]
+                    when (code) {
+                        "ABS_MT_SLOT" -> frameTokens.add("S${value.toIntOrNull(16) ?: value}")
+                        "ABS_MT_TRACKING_ID" -> {
+                            val tid = if (value.equals("ffffffff", ignoreCase = true)) "-1"
+                            else (value.toIntOrNull(16)?.toString() ?: value)
+                            frameTokens.add("T$tid")
+                        }
+                        "ABS_MT_POSITION_X" -> frameTokens.add("X${value.toIntOrNull(16) ?: value}")
+                        "ABS_MT_POSITION_Y" -> frameTokens.add("Y${value.toIntOrNull(16) ?: value}")
+                        "BTN_TOUCH" -> frameTokens.add(if (value.equals("DOWN", true) || value == "00000001") "BD" else "BU")
+                        "SYN_MT_REPORT" -> frameTokens.add("MT")
+                        "SYN_REPORT" -> {
+                            if (frameTokens.isNotEmpty()) {
+                                val isImportant = frameTokens.any {
+                                    it.startsWith("T") || it.startsWith("B") || it == "MT" || it.startsWith("S")
+                                }
+                                if (isImportant) {
+                                    moveOnlyStreak = 0
+                                } else {
+                                    moveOnlyStreak++
+                                }
+                                if (isImportant || moveOnlyStreak <= 2) {
+                                    val lineStr = frameTokens.joinToString(" ")
+                                    if (sb.length + lineStr.length + 2 <= 465) {
+                                        sb.appendLine(lineStr)
+                                        framesEmitted++
+                                    }
+                                }
+                                frameTokens.clear()
+                            }
+                        }
+                    }
+                }
+                if (framesEmitted == 0) {
+                    sb.appendLine("<no events>")
+                }
+            } else {
+                sb.appendLine("--- Events (${safeSec}s, ${rawLines.size} lines) ---")
+                if (rawLines.isEmpty()) {
+                    sb.appendLine("<no events - swipe screen during capture>")
+                } else {
+                    rawLines.forEach { sb.appendLine(it) }
+                }
+            }
+        } catch (t: Throwable) {
+            sb.appendLine("Capture err: ${t.message}")
+        }
+        return if (compact && sb.length > 480) sb.substring(0, 480) else sb.toString()
+    }
+
     override fun destroy() {
         if (!shuttingDown.compareAndSet(false, true)) {
             return

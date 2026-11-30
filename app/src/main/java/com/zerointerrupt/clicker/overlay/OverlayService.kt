@@ -578,6 +578,17 @@ class OverlayService : Service(), ControlBarView.Listener {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
+
+        // Root 通道下不需要前台通知常驻：先满足 startForegroundService() 的 5s 契约后立即移除常驻通知
+        if (ClickConfigStore.loadSettings(this).authMode == ClickGlobalSettings.AUTH_MODE_ROOT) {
+            mainHandler.post {
+                try {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    nm.cancel(NOTIFICATION_ID)
+                } catch (_: Throwable) {
+                }
+            }
+        }
     }
 
     private fun createBaseOverlayParams(

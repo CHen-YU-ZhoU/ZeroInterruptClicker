@@ -60,6 +60,7 @@ data class MainUiState(
     val rpcBridgeEnabled: Boolean = false,
     val rpcToken: String = "",
     val rpcServerRunning: Boolean = false,
+    val touchCaptureRunning: Boolean = false,
     val appVersionName: String = BuildConfig.VERSION_NAME
 ) {
     val activePreset: ClickPreset?
@@ -152,5 +153,6 @@ data class MainScreenCallbacks(
     val onRpcBridgeEnabledChange: (Boolean) -> Unit,
     val onResetRpcToken: () -> Unit,
     val onCopyText: (label: String, text: String) -> Unit,
+    val onCaptureTouchEvents: (compact: Boolean) -> Unit = {},
     val onCheckUpdate: () -> Unit = {}
 )

@@ -77,5 +77,6 @@ interface ITouchMuxService {
         int preferredBackend
     );
     boolean launchActivityViaShell(String packageName, String className, String openTab);
+    String captureTouchEvents(int durationSec, String touchNodeHint, boolean compact);
     void destroy();
 }

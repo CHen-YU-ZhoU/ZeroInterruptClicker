@@ -1246,6 +1246,20 @@ object ShizukuController {
         }
     }
 
+    fun captureTouchEvents(
+        durationSec: Int = 4,
+        touchNodeHint: String = "",
+        compact: Boolean = true
+    ): String {
+        val svc = service ?: return "ERROR: Service not connected"
+        return try {
+            svc.captureTouchEvents(durationSec, touchNodeHint, compact).orEmpty()
+        } catch (t: Throwable) {
+            Log.w(TAG, "captureTouchEvents failed", t)
+            "ERROR: ${t.message}"
+        }
+    }
+
     fun unbindUserService() {
         if (serviceSourceMode == ClickGlobalSettings.AUTH_MODE_ROOT) {
             disconnectRootServiceSilently()

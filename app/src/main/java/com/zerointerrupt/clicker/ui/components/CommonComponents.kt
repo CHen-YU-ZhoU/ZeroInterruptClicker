@@ -51,12 +51,14 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -479,9 +481,10 @@ fun SetupWizardBottomSheet(
     state: MainUiState,
     callbacks: MainScreenCallbacks,
     onDismiss: () -> Unit,
-    originRect: Rect? = null
+    @Suppress("UNUSED_PARAMETER") originRect: Rect? = null
 ) {
     val cs = MaterialTheme.colorScheme
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val pagerScope = rememberCoroutineScope()
     val initialPage = remember {
         if (state.authMode == ClickGlobalSettings.AUTH_MODE_ROOT) 1 else 0
@@ -500,33 +503,21 @@ fun SetupWizardBottomSheet(
         )
     }
 
-    PredictiveOriginCustomPopup(
-        visible = true,
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        originRect = originRect,
-        presentation = PopupPresentation.BOTTOM_SHEET,
-        cornerRadius = 28.dp
-    ) { requestDismiss ->
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
-                .padding(top = 12.dp, bottom = 28.dp),
+                .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .size(width = 36.dp, height = 4.dp)
-                    .clip(CircleShape)
-                    .background(cs.onSurfaceVariant.copy(alpha = 0.32f))
-            )
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 2.dp),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -591,7 +582,7 @@ fun SetupWizardBottomSheet(
                         callbacks = callbacks,
                         shizukuConnected = shizukuConnected,
                         rootCurrentlyActive = rootConnected,
-                        onDismiss = requestDismiss
+                        onDismiss = onDismiss
                     )
                 } else {
                     RootWizardPage(
@@ -599,7 +590,7 @@ fun SetupWizardBottomSheet(
                         callbacks = callbacks,
                         rootConnected = rootConnected,
                         shizukuCurrentlyActive = shizukuConnected,
-                        onDismiss = requestDismiss
+                        onDismiss = onDismiss
                     )
                 }
             }

@@ -1164,6 +1164,25 @@ class MainActivity : ComponentActivity() {
             onCopyText = { label, text ->
                 copyToClipboard(scope, label, text)
             },
+            onCaptureTouchEvents = { compact ->
+                if (!uiModel.touchCaptureRunning) {
+                    uiModel = uiModel.copy(touchCaptureRunning = true)
+                    val modeTag = if (compact) "精简触控日志" else "完整触控日志"
+                    val nodeHint = ShizukuController.engineSnapshot.value.touchDeviceInfo
+                    showMessage(scope, "开始抓取${modeTag}（4秒），请在屏幕上划动并抬起手指")
+                    scope.launch {
+                        val report = withContext(Dispatchers.IO) {
+                            ShizukuController.captureTouchEvents(
+                                durationSec = 4,
+                                touchNodeHint = nodeHint,
+                                compact = compact
+                            )
+                        }
+                        uiModel = uiModel.copy(touchCaptureRunning = false)
+                        copyToClipboard(scope, modeTag, report)
+                    }
+                }
+            },
             onCheckUpdate = {
                 if (!isCheckingUpdate) {
                     isCheckingUpdate = true

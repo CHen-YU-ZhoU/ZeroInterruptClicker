@@ -92,8 +92,8 @@ data class OverlayThemeColors(
                 return MaterialColors.getColor(dynamic, attrId, fb)
             }
 
-            val sat = ClickGlobalSettings.BASE_COLOR_SATURATION_OFFSET + settings.colorSaturationBoost
-            val lit = ClickGlobalSettings.BASE_COLOR_LIGHTNESS_OFFSET + settings.colorLightnessBoost
+            val sat = ClickGlobalSettings.BASE_COLOR_SATURATION_OFFSET
+            val lit = ClickGlobalSettings.BASE_COLOR_LIGHTNESS_OFFSET
             fun tuneAccent(c: Int): Int = tuneArgbColor(c, sat, lit, isSurface = false, isContent = false)
             fun tuneSurf(c: Int): Int = tuneArgbColor(c, sat, lit, isSurface = true, isContent = false)
             fun tuneContent(c: Int): Int = tuneArgbColor(c, sat, lit, isSurface = false, isContent = true)

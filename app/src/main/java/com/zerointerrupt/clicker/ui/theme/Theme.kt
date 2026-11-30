@@ -201,8 +201,8 @@ fun ZeroInterruptTheme(
         darkTheme -> FallbackDarkColorScheme
         else -> FallbackLightColorScheme
     }
-    val effectiveSat = ClickGlobalSettings.BASE_COLOR_SATURATION_OFFSET + colorSaturationBoost
-    val effectiveLit = ClickGlobalSettings.BASE_COLOR_LIGHTNESS_OFFSET + colorLightnessBoost
+    val effectiveSat = ClickGlobalSettings.BASE_COLOR_SATURATION_OFFSET
+    val effectiveLit = ClickGlobalSettings.BASE_COLOR_LIGHTNESS_OFFSET
     val colorScheme = remember(baseScheme, effectiveSat, effectiveLit) {
         baseScheme.withVibrancyTuning(effectiveSat, effectiveLit)
     }
