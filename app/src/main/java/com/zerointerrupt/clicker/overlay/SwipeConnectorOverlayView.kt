@@ -56,6 +56,7 @@ class SwipeConnectorOverlayView(context: Context) : View(context) {
     private var locked: Boolean = false
     private var drawMacros: Boolean = true
     private var macroAlphaScale: Float = 1f
+    private var anchorSizeScale: Float = 1f
 
     // Silent system-synced show_touches dots for Tier 3 Hybrid mode
     private val activeSpots = LinkedHashMap<Int, ActiveSpot>()
@@ -141,12 +142,20 @@ class SwipeConnectorOverlayView(context: Context) : View(context) {
         isRunning: Boolean,
         isLocked: Boolean,
         showMacros: Boolean = true,
-        macroAlphaScale: Float = 1f
+        macroAlphaScale: Float = 1f,
+        anchorSizeScale: Float = 1f
     ) {
         running = isRunning
         locked = isLocked
         drawMacros = showMacros
         this.macroAlphaScale = macroAlphaScale.coerceIn(0f, 1f)
+        this.anchorSizeScale = anchorSizeScale.coerceIn(0.60f, 1.50f)
+        textPaint.textSize = 13f * this.anchorSizeScale * d
+        endTextPaint.textSize = 11f * this.anchorSizeScale * d
+        outerRingPaint.strokeWidth = (2.2f * this.anchorSizeScale).coerceAtLeast(1.5f) * d
+        endRingPaint.strokeWidth = (2.0f * this.anchorSizeScale).coerceAtLeast(1.4f) * d
+        secondaryRingPaint.strokeWidth = (1.6f * this.anchorSizeScale).coerceAtLeast(1.1f) * d
+        crosshairPaint.strokeWidth = (1.6f * this.anchorSizeScale).coerceAtLeast(1.1f) * d
         var seq = 1
         nodes = if (!showMacros) {
             emptyList()
@@ -320,11 +329,12 @@ class SwipeConnectorOverlayView(context: Context) : View(context) {
         if (!locked && !hasExpandedChildren) return
 
         // Layer 2: Unified anchor rendering (single WindowManager window = zero alpha stacking)
+        val s = anchorSizeScale
         val ringAlphaScale = (if (running) 0.78f else 0.94f) * mScale
-        val radius = 19f * d
-        val endRadius = 13.5f * d
-        val innerTick = radius + 1.5f * d
-        val outerTick = radius + 5.0f * d
+        val radius = 19f * s * d
+        val endRadius = 13.5f * s * d
+        val innerTick = radius + 1.5f * s * d
+        val outerTick = radius + 5.0f * s * d
         val fontMetrics = textPaint.fontMetrics
         val endFontMetrics = endTextPaint.fontMetrics
 
@@ -373,7 +383,7 @@ class SwipeConnectorOverlayView(context: Context) : View(context) {
                 if (node.actionType == ActionType.HOLD && node.enabled) {
                     secondaryRingPaint.color = accentColor
                     secondaryRingPaint.alpha = (180 * ringAlphaScale).roundToInt().coerceIn(0, 255)
-                    canvas.drawCircle(node.x, node.y, radius - 4.2f * d, secondaryRingPaint)
+                    canvas.drawCircle(node.x, node.y, radius - 4.2f * s * d, secondaryRingPaint)
                 }
 
                 canvas.drawLine(node.x, node.y - outerTick, node.x, node.y - innerTick, crosshairPaint)
@@ -383,7 +393,7 @@ class SwipeConnectorOverlayView(context: Context) : View(context) {
 
                 centerDotPaint.color = accentColor
                 centerDotPaint.alpha = (210 * mScale).roundToInt().coerceIn(0, 255)
-                canvas.drawCircle(node.x, node.y, 2.2f * d, centerDotPaint)
+                canvas.drawCircle(node.x, node.y, (2.2f * s).coerceAtLeast(1.5f) * d, centerDotPaint)
 
                 textPaint.alpha = (255 * ringAlphaScale).roundToInt().coerceIn(0, 255)
                 val textY = node.y - (fontMetrics.ascent + fontMetrics.descent) * 0.5f

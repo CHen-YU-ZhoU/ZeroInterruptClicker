@@ -56,6 +56,8 @@ import com.zerointerrupt.clicker.BuildConfig
 import com.zerointerrupt.clicker.QuickTileService
 import com.zerointerrupt.clicker.R
 import com.zerointerrupt.clicker.automation.LocalRpcServer
+import com.zerointerrupt.clicker.logging.AppLogLevel
+import com.zerointerrupt.clicker.logging.AppLogStore
 import com.zerointerrupt.clicker.model.ActionType
 import com.zerointerrupt.clicker.model.ClickConfigStore
 import com.zerointerrupt.clicker.model.ClickGlobalSettings
@@ -84,7 +86,7 @@ class MainActivity : ComponentActivity() {
     private var currentActiveTab by mutableStateOf(MainTab.HOME)
     private var requestedTab by mutableStateOf<MainTab?>(null)
     private var pendingUpdateRelease by mutableStateOf<GitHubReleaseInfo?>(null)
-    private var isCheckingUpdate: Boolean = false
+    private var isCheckingUpdate by mutableStateOf(false)
 
     private var uiModel by mutableStateOf(
         MainUiState(
@@ -166,6 +168,7 @@ class MainActivity : ComponentActivity() {
             val clickingRunning by OverlayStateHub.clickingRunning.collectAsState()
             val activeQuickTriggerPresetIds by OverlayStateHub.activeQuickTriggerPresetIds.collectAsState()
             val configVersion by OverlayStateHub.configVersion.collectAsState()
+            val logEntries by AppLogStore.entries.collectAsState()
 
             val scope = rememberCoroutineScope()
             snackbarHostState = remember { SnackbarHostState() }
@@ -207,7 +210,9 @@ class MainActivity : ComponentActivity() {
                 overlayVisible = overlayVisible,
                 clickingRunning = clickingRunning,
                 activeQuickTriggerPresetIds = activeQuickTriggerPresetIds,
-                rpcServerRunning = LocalRpcServer.isRunning()
+                rpcServerRunning = LocalRpcServer.isRunning(),
+                logEntries = logEntries,
+                isCheckingUpdate = isCheckingUpdate
             )
 
             val callbacks = remember(scope) { buildCallbacks(scope) }
@@ -420,6 +425,7 @@ class MainActivity : ComponentActivity() {
             microJitter = settings.defaultMicroJitter,
             jitterRadiusPx = settings.jitterRadiusPx,
             lockedAnchorAlpha = settings.lockedAnchorAlpha,
+            anchorSizeScale = settings.anchorSizeScale,
             autoLockOnStart = settings.autoLockOnStart,
             autoCollapseBar = settings.autoCollapseBar,
             showMacroTrajectories = settings.showMacroTrajectories,
@@ -439,7 +445,9 @@ class MainActivity : ComponentActivity() {
             preferredBackend = settings.preferredBackend,
             rpcBridgeEnabled = settings.rpcBridgeEnabled,
             rpcToken = settings.rpcToken,
-            rpcServerRunning = LocalRpcServer.isRunning()
+            rpcServerRunning = LocalRpcServer.isRunning(),
+            logCaptureEnabled = settings.logCaptureEnabled,
+            logLevel = settings.logLevel
         )
     }
 
@@ -513,7 +521,12 @@ class MainActivity : ComponentActivity() {
                 val ok = ShizukuController.activateShizukuModeAndRequestPermission()
                 syncFromStorageAndSystem()
                 if (!ok) {
-                    showMessage(scope, "未检测到 Shizuku 后台服务，请先打开 Shizuku 并启动")
+                    val msg = "未检测到 Shizuku 后台服务，请先打开 Shizuku 并启动"
+                    uiModel = uiModel.copy(wizardNoticeMessage = msg)
+                    AppLogStore.w("SHIZUKU", msg)
+                    showMessage(scope, msg)
+                } else {
+                    uiModel = uiModel.copy(wizardNoticeMessage = null)
                 }
             },
             onGrantRoot = {
@@ -524,12 +537,16 @@ class MainActivity : ComponentActivity() {
                         val settings = ClickConfigStore.loadSettings(this@MainActivity)
                         val overlayOk = Settings.canDrawOverlays(this@MainActivity)
                         val msg = when {
-                            !overlayOk -> "Root 通道已连接，请点「悬浮窗」标签补授系统权限"
+                            !overlayOk -> "Root 通道已连接，请开启悬浮窗权限"
                             !settings.selfCheckPassed -> "Root 授权成功，请继续完成 5 秒触控校准"
                             else -> "Root 通道 (UID 0) 已就绪"
                         }
+                        uiModel = uiModel.copy(wizardNoticeMessage = null)
+                        AppLogStore.i("ROOT", msg)
                         showMessage(scope, msg)
                     } else {
+                        uiModel = uiModel.copy(wizardNoticeMessage = res.message)
+                        AppLogStore.e("ROOT", res.message)
                         showMessage(scope, res.message)
                     }
                 }
@@ -542,27 +559,60 @@ class MainActivity : ComponentActivity() {
             onGrantBatteryOpt = { openBatteryOptimizationSettings(scope) },
             onStartSelfCheck = {
                 selfCheckTimer?.cancel()
+                uiModel = uiModel.copy(
+                    selfCheckPassed = false,
+                    selfCheckStatusMessage = null,
+                    selfCheckStatusIsError = false,
+                    wizardNoticeMessage = null
+                )
                 scope.launch {
                     val rc = withContext(Dispatchers.IO) {
                         ShizukuController.startSelfCheckGrab(SELF_CHECK_TIMEOUT_MS.toInt())
                     }
                     if (rc < 0) {
-                        uiModel = uiModel.copy(selfCheckRemainingMs = 0L)
-                        showMessage(scope, "启动 5 秒校准失败（code=$rc），请检查底层通道与设备节点")
+                        val detail = ShizukuController.engineSnapshot.value.statusDetail
+                        val errMsg = buildString {
+                            append("启动 5 秒校准失败（code=$rc）")
+                            if (detail.isNotBlank()) {
+                                append("：")
+                                append(detail)
+                            } else {
+                                append("，请检查底层通道与设备节点")
+                            }
+                        }
+                        uiModel = uiModel.copy(
+                            selfCheckRemainingMs = 0L,
+                            selfCheckStatusMessage = errMsg,
+                            selfCheckStatusIsError = true
+                        )
+                        syncFromStorageAndSystem()
+                        showMessage(scope, errMsg)
                     } else {
-                        uiModel = uiModel.copy(selfCheckRemainingMs = SELF_CHECK_TIMEOUT_MS)
+                        uiModel = uiModel.copy(
+                            selfCheckRemainingMs = SELF_CHECK_TIMEOUT_MS,
+                            selfCheckStatusMessage = null,
+                            selfCheckStatusIsError = false
+                        )
                         selfCheckTimer = object : CountDownTimer(SELF_CHECK_TIMEOUT_MS, 500L) {
                             override fun onTick(millisUntilFinished: Long) {
                                 uiModel = uiModel.copy(selfCheckRemainingMs = millisUntilFinished)
                             }
 
                             override fun onFinish() {
-                                uiModel = uiModel.copy(selfCheckRemainingMs = 0L)
-                                scope.launch(Dispatchers.IO) {
-                                    ShizukuController.cancelSelfCheckAndUngrab()
+                                val timeoutMsg = "倒计时结束未点击确认，已自动安全恢复原触控"
+                                uiModel = uiModel.copy(
+                                    selfCheckRemainingMs = 0L,
+                                    selfCheckPassed = false,
+                                    selfCheckStatusMessage = timeoutMsg,
+                                    selfCheckStatusIsError = false
+                                )
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        ShizukuController.cancelSelfCheckAndUngrab()
+                                    }
+                                    syncFromStorageAndSystem()
                                 }
-                                syncFromStorageAndSystem()
-                                showMessage(scope, "校准倒计时结束，已自动安全回滚")
+                                showMessage(scope, timeoutMsg)
                             }
                         }.start()
                     }
@@ -577,21 +627,44 @@ class MainActivity : ComponentActivity() {
                         ShizukuController.confirmSelfCheck()
                     }
                     syncFromStorageAndSystem()
-                    showMessage(
-                        scope,
-                        if (ok) "触控校准通过，零断触就绪" else "校准确认失败，请重试"
-                    )
+                    if (ok) {
+                        uiModel = uiModel.copy(
+                            selfCheckStatusMessage = null,
+                            selfCheckStatusIsError = false
+                        )
+                        showMessage(scope, "触控校准通过，零断触就绪")
+                    } else {
+                        val detail = ShizukuController.engineSnapshot.value.statusDetail
+                        val failMsg = if (detail.isNotBlank()) {
+                            "校准确认失败：$detail"
+                        } else {
+                            "校准确认失败（可能已超时恢复），请重新点击开始校准"
+                        }
+                        uiModel = uiModel.copy(
+                            selfCheckStatusMessage = failMsg,
+                            selfCheckStatusIsError = true
+                        )
+                        showMessage(scope, failMsg)
+                    }
                 }
             },
             onRollbackSelfCheck = {
                 selfCheckTimer?.cancel()
                 selfCheckTimer = null
-                uiModel = uiModel.copy(selfCheckRemainingMs = 0L)
-                scope.launch(Dispatchers.IO) {
-                    ShizukuController.cancelSelfCheckAndUngrab()
+                val msg = "已取消本次校准并恢复系统触控"
+                uiModel = uiModel.copy(
+                    selfCheckRemainingMs = 0L,
+                    selfCheckPassed = false,
+                    selfCheckStatusMessage = msg,
+                    selfCheckStatusIsError = false
+                )
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        ShizukuController.cancelSelfCheckAndUngrab()
+                    }
+                    syncFromStorageAndSystem()
                 }
-                syncFromStorageAndSystem()
-                showMessage(scope, "已撤销硬件独占")
+                showMessage(scope, msg)
             },
             onReleaseNative = {
                 selfCheckTimer?.cancel()
@@ -656,6 +729,7 @@ class MainActivity : ComponentActivity() {
                             defaultMicroJitter = true,
                             jitterRadiusPx = 4.0f,
                             lockedAnchorAlpha = ClickGlobalSettings.DEFAULT_LOCKED_ALPHA,
+                            anchorSizeScale = ClickGlobalSettings.DEFAULT_ANCHOR_SIZE_SCALE,
                             autoLockOnStart = true,
                             autoCollapseBar = false,
                             showMacroTrajectories = true
@@ -721,6 +795,16 @@ class MainActivity : ComponentActivity() {
                 uiModel = uiModel.copy(lockedAnchorAlpha = clamped)
                 if (commit) {
                     saveCurrentSettings({ it.copy(lockedAnchorAlpha = clamped) })
+                }
+            },
+            onAnchorSizeScaleChange = { scale, commit ->
+                val clamped = scale.coerceIn(
+                    ClickGlobalSettings.MIN_ANCHOR_SIZE_SCALE,
+                    ClickGlobalSettings.MAX_ANCHOR_SIZE_SCALE
+                )
+                uiModel = uiModel.copy(anchorSizeScale = clamped)
+                if (commit) {
+                    saveCurrentSettings({ it.copy(anchorSizeScale = clamped) })
                 }
             },
             onAutoLockChange = { enabled ->
@@ -1164,43 +1248,77 @@ class MainActivity : ComponentActivity() {
             onCopyText = { label, text ->
                 copyToClipboard(scope, label, text)
             },
-            onCaptureTouchEvents = { compact ->
-                if (!uiModel.touchCaptureRunning) {
-                    uiModel = uiModel.copy(touchCaptureRunning = true)
-                    val modeTag = if (compact) "精简触控日志" else "完整触控日志"
-                    val nodeHint = ShizukuController.engineSnapshot.value.touchDeviceInfo
-                    showMessage(scope, "开始抓取${modeTag}（4秒），请在屏幕上划动并抬起手指")
-                    scope.launch {
-                        val report = withContext(Dispatchers.IO) {
-                            ShizukuController.captureTouchEvents(
-                                durationSec = 4,
-                                touchNodeHint = nodeHint,
-                                compact = compact
-                            )
-                        }
-                        uiModel = uiModel.copy(touchCaptureRunning = false)
-                        copyToClipboard(scope, modeTag, report)
+            onLogCaptureEnabledChange = { enabled ->
+                saveCurrentSettings(
+                    mutate = { it.copy(logCaptureEnabled = enabled) },
+                    notifyOverlay = false
+                )
+                val settings = ClickConfigStore.loadSettings(this)
+                AppLogStore.updateConfig(this, enabled, settings.logLevel)
+                showMessage(
+                    scope,
+                    if (enabled) "已开启日志捕获" else "已关闭日志捕获"
+                )
+            },
+            onLogLevelChange = { levelCode ->
+                val safeCode = levelCode.coerceIn(0, 4)
+                saveCurrentSettings(
+                    mutate = { it.copy(logLevel = safeCode) },
+                    notifyOverlay = false
+                )
+                val settings = ClickConfigStore.loadSettings(this)
+                AppLogStore.updateConfig(this, settings.logCaptureEnabled, safeCode)
+                showMessage(scope, "日志等级已设为 ${AppLogLevel.fromCode(safeCode).label}")
+            },
+            onCaptureDiagnosticSnapshot = {
+                val snap = ShizukuController.engineSnapshot.value
+                val summary = buildString {
+                    appendLine("authMode=${uiModel.authMode}, connection=${ShizukuController.connectionState.value}")
+                    appendLine("engineMode=${snap.engineMode}, uid=${snap.uid}, pid=${snap.pid}")
+                    appendLine("touchNode=${snap.touchDeviceInfo}")
+                    appendLine("absRange=${snap.absRangeText}")
+                    appendLine("uinput=${snap.uinputWritable}(errno=${snap.uinputErrno}), uhid=${snap.uhidWritable}(errno=${snap.uhidErrno}), touch=${snap.touchDeviceReadable}(errno=${snap.touchErrno})")
+                    appendLine("status=${snap.statusDetail}")
+                    if (snap.nativeProbeError.isNotBlank()) {
+                        appendLine("nativeProbeError=${snap.nativeProbeError}")
                     }
-                }
+                }.trimEnd()
+                AppLogStore.captureDiagnosticSnapshot(summary)
+                showMessage(scope, "已采集当前环境与崩溃诊断快照")
+            },
+            onDeleteLogEntry = { id ->
+                AppLogStore.deleteEntry(id)
+            },
+            onClearAllLogs = {
+                AppLogStore.clearAll()
+                showMessage(scope, "已清空全部诊断日志")
+            },
+            onExportLogs = { entries ->
+                val text = AppLogStore.exportText(entries)
+                copyToClipboard(scope, "诊断日志 (${entries.size}条)", text)
             },
             onCheckUpdate = {
                 if (!isCheckingUpdate) {
                     isCheckingUpdate = true
-                    showMessage(scope, "正在检查最新版本…")
+                    AppLogStore.i("UPDATE", "开始检查 GitHub Releases 更新 (当前 v${BuildConfig.VERSION_NAME})")
                     scope.launch {
                         try {
                             val result = GitHubUpdateChecker.checkLatestRelease(BuildConfig.VERSION_NAME)
                             result.onSuccess { release ->
                                 if (release != null) {
+                                    AppLogStore.i("UPDATE", "发现新版本 ${release.tagName}")
                                     if (::snackbarHostState.isInitialized) {
                                         snackbarHostState.currentSnackbarData?.dismiss()
                                     }
                                     pendingUpdateRelease = release
                                 } else {
+                                    AppLogStore.i("UPDATE", "当前已是最新版本 v${BuildConfig.VERSION_NAME}")
                                     showMessage(scope, "当前已是最新版本 (v${BuildConfig.VERSION_NAME})")
                                 }
                             }.onFailure { err ->
-                                showMessage(scope, "检查更新失败：${err.message ?: "网络异常"}")
+                                val errMsg = err.message ?: "网络异常"
+                                AppLogStore.e("UPDATE", "检查更新失败：$errMsg", throwable = err)
+                                showMessage(scope, "检查更新失败：$errMsg")
                             }
                         } finally {
                             isCheckingUpdate = false

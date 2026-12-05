@@ -17,6 +17,7 @@ import android.view.WindowManager
 import com.zerointerrupt.clicker.BuildConfig
 import com.zerointerrupt.clicker.ITouchMuxCallback
 import com.zerointerrupt.clicker.ITouchMuxService
+import com.zerointerrupt.clicker.logging.AppLogStore
 import com.zerointerrupt.clicker.model.ClickConfigStore
 import com.zerointerrupt.clicker.model.ClickGlobalSettings
 import com.zerointerrupt.clicker.model.ClickPreset
@@ -246,12 +247,14 @@ object ShizukuController {
                 _engineSnapshot.value = _engineSnapshot.value.copy(
                     statusDetail = "UserService Binder 无效"
                 )
+                AppLogStore.e("SHIZUKU", "UserService Binder 无效")
                 return
             }
             val svc = ITouchMuxService.Stub.asInterface(binder)
             service = svc
             serviceSourceMode = ClickGlobalSettings.AUTH_MODE_SHIZUKU
             _connectionState.value = ShizukuConnectionState.CONNECTED
+            AppLogStore.i("SHIZUKU", "Shizuku 底层服务已连接")
             try {
                 svc.registerCallback(serviceCallback)
                 appContext?.let { ctx ->
@@ -265,6 +268,7 @@ object ShizukuController {
             try {
                 binder.linkToDeath({
                     Log.w(TAG, "TouchMuxUserService remote process died.")
+                    AppLogStore.w("SHIZUKU", "底层 TouchMuxUserService 远程进程已断开")
                     if (service?.asBinder() !== binder) return@linkToDeath
                     service = null
                     serviceSourceMode = -1
@@ -284,6 +288,7 @@ object ShizukuController {
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
+            AppLogStore.w("SHIZUKU", "Shizuku UserService 连接已断开")
             if (serviceSourceMode == ClickGlobalSettings.AUTH_MODE_SHIZUKU) {
                 service = null
                 serviceSourceMode = -1
@@ -752,14 +757,21 @@ object ShizukuController {
                 pid = obj.optInt("pid", -1),
                 nativeProbeError = probeErr
             )
+            AppLogStore.d(
+                "PROBE",
+                "硬件探测完成: uid=${obj.optInt("uid", -1)}, touch=${if (touchOk) "可读" else "不可读"}, uinput=${if (uinputOk) "可用" else "受限"}",
+                "node=$touchInfo\nabs=$absText\nstatus=$detail" + if (probeErr.isNotBlank()) "\nerr=$probeErr" else ""
+            )
         } catch (t: Throwable) {
             Log.w(TAG, "probeCapabilities failed", t)
+            AppLogStore.e("PROBE", "硬件能力探测异常", throwable = t)
         }
     }
 
     fun startSelfCheckGrab(timeoutMs: Int = 5000): Int {
         val ctx = appContext ?: return -1
         val svc = service ?: return -2
+        ClickConfigStore.markSelfCheckPassed(ctx, false)
         val settings = ClickConfigStore.loadSettings(ctx)
         val metrics = getDisplayScreenMetrics(ctx)
         return try {
@@ -771,10 +783,16 @@ object ShizukuController {
                 timeoutMs,
                 settings.preferredBackend
             )
+            AppLogStore.i(
+                "CALIB",
+                if (rc == 0) "启动 5 秒触控校准成功" else "启动 5 秒触控校准失败 (code=$rc)",
+                "backend=${settings.preferredBackend}, display=${metrics.widthPx}x${metrics.heightPx}, rot=${metrics.rotation}"
+            )
             refreshCapabilitiesAsync()
             rc
         } catch (t: Throwable) {
             Log.e(TAG, "startSelfCheckGrab failed", t)
+            AppLogStore.e("CALIB", "启动 5 秒触控校准异常", throwable = t)
             -3
         }
     }
@@ -785,21 +803,26 @@ object ShizukuController {
         return try {
             val ok = svc.confirmSelfCheck()
             ClickConfigStore.markSelfCheckPassed(ctx, ok)
+            AppLogStore.i("CALIB", if (ok) "5 秒触控校准确认通过" else "5 秒触控校准确认失败")
             refreshCapabilitiesAsync()
             ok
         } catch (t: Throwable) {
             Log.e(TAG, "confirmSelfCheck failed", t)
+            AppLogStore.e("CALIB", "5 秒触控校准确认异常", throwable = t)
             false
         }
     }
 
     fun cancelSelfCheckAndUngrab() {
+        appContext?.let { ClickConfigStore.markSelfCheckPassed(it, false) }
         val svc = service ?: return
         try {
             svc.cancelSelfCheckAndUngrab()
             _slotStates.value = List(16) { 0 }
+            AppLogStore.w("CALIB", "触控校准已取消或超时，已自动释放硬件独占")
             refreshCapabilitiesAsync()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            AppLogStore.e("CALIB", "释放硬件独占异常", throwable = t)
         }
     }
 
@@ -1022,9 +1045,23 @@ object ShizukuController {
                 preferredBackend = settings.preferredBackend,
                 statusDetail = svc.statusDetail
             )
+            if (mode > 0) {
+                AppLogStore.i(
+                    "ENGINE",
+                    "开始运行方案「${activePreset.name}」(mode=$mode, 点位=${parceled.size})",
+                    "execMode=${effectiveMode.name}, loop=$effectiveLoopCount, backend=${settings.preferredBackend}"
+                )
+            } else {
+                AppLogStore.e(
+                    "ENGINE",
+                    "启动连点失败 (code=$mode)",
+                    "preset=${activePreset.name}, status=${svc.statusDetail}"
+                )
+            }
             mode
         } catch (t: Throwable) {
             Log.e(TAG, "startClicking failed", t)
+            AppLogStore.e("ENGINE", "启动连点异常", throwable = t)
             -3
         }
     }
@@ -1125,8 +1162,10 @@ object ShizukuController {
         try {
             svc.stopClicking()
             _engineSnapshot.value = _engineSnapshot.value.copy(statusDetail = svc.statusDetail)
+            AppLogStore.i("ENGINE", "已停止连点运行")
         } catch (t: Throwable) {
             Log.w(TAG, "stopClicking failed", t)
+            AppLogStore.e("ENGINE", "停止连点异常", throwable = t)
         }
     }
 
@@ -1139,7 +1178,9 @@ object ShizukuController {
                 engineMode = TouchMuxUserService.MODE_IDLE,
                 statusDetail = svc.statusDetail
             )
-        } catch (_: Throwable) {
+            AppLogStore.i("ENGINE", "已释放底层硬件独占并关闭引擎")
+        } catch (t: Throwable) {
+            AppLogStore.e("ENGINE", "关闭底层引擎异常", throwable = t)
         }
     }
 

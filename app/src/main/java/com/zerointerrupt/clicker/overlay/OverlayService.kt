@@ -179,6 +179,7 @@ class OverlayService : Service(), ControlBarView.Listener {
     private var activeIsRawMacro: Boolean = false
     private var activeRawMacroJson: String = ""
     private var lockedAlpha: Float = ClickGlobalSettings.DEFAULT_LOCKED_ALPHA
+    private var anchorSizeScale: Float = ClickGlobalSettings.DEFAULT_ANCHOR_SIZE_SCALE
     private var isLocked: Boolean = false
     private var lastAutoLockOnStart: Boolean = true
     private var showMacroTrajectoriesPref: Boolean = true
@@ -225,6 +226,8 @@ class OverlayService : Service(), ControlBarView.Listener {
         val initialSettings = ClickConfigStore.loadSettings(this)
         lockedAlpha = initialSettings.lockedAnchorAlpha
             .coerceIn(ClickGlobalSettings.MIN_LOCKED_ALPHA, ClickGlobalSettings.MAX_LOCKED_ALPHA)
+        anchorSizeScale = initialSettings.anchorSizeScale
+            .coerceIn(ClickGlobalSettings.MIN_ANCHOR_SIZE_SCALE, ClickGlobalSettings.MAX_ANCHOR_SIZE_SCALE)
         lastAutoLockOnStart = initialSettings.autoLockOnStart
         showMacroTrajectoriesPref = initialSettings.showMacroTrajectories
         ShizukuController.initialize(this)
@@ -423,6 +426,12 @@ class OverlayService : Service(), ControlBarView.Listener {
                     ClickGlobalSettings.MIN_LOCKED_ALPHA,
                     ClickGlobalSettings.MAX_LOCKED_ALPHA
                 )
+                val nextAnchorScale = settings.anchorSizeScale.coerceIn(
+                    ClickGlobalSettings.MIN_ANCHOR_SIZE_SCALE,
+                    ClickGlobalSettings.MAX_ANCHOR_SIZE_SCALE
+                )
+                val anchorScaleChanged = kotlin.math.abs(nextAnchorScale - anchorSizeScale) >= 0.005f
+                anchorSizeScale = nextAnchorScale
                 showMacroTrajectoriesPref = settings.showMacroTrajectories
                 if (normalOverlayAttached) {
                     if (settings.autoLockOnStart && !lastAutoLockOnStart && !isLocked) {
@@ -434,6 +443,9 @@ class OverlayService : Service(), ControlBarView.Listener {
                         removeAllAnchorWindows()
                     } else if (!isLocked) {
                         attachAllAnchors()
+                        if (anchorScaleChanged) {
+                            refreshAnchorSizes()
+                        }
                     }
                     syncSwipeConnectorLayer()
                     if (tunePanelView != null) {
@@ -1218,7 +1230,8 @@ class OverlayService : Service(), ControlBarView.Listener {
             isRunning = isClicking,
             isLocked = isLocked,
             showMacros = needMacroLayer,
-            macroAlphaScale = computeMacroAlphaScale()
+            macroAlphaScale = computeMacroAlphaScale(),
+            anchorSizeScale = anchorSizeScale
         )
     }
 
@@ -1266,6 +1279,7 @@ class OverlayService : Service(), ControlBarView.Listener {
                 context = this,
                 targetId = target.id,
                 isEndHandle = false,
+                initialSizeScale = anchorSizeScale,
                 onDragMove = { id, isEnd, nx, ny -> handleAnchorDragMove(id, isEnd, nx, ny) },
                 onDragFinish = { id, _ -> handleAnchorDragFinish(id) },
                 onTap = { id, _ -> handleAnchorTap(id) }
@@ -1292,6 +1306,7 @@ class OverlayService : Service(), ControlBarView.Listener {
                     context = this,
                     targetId = target.id,
                     isEndHandle = true,
+                    initialSizeScale = anchorSizeScale,
                     onDragMove = { id, isEnd, nx, ny -> handleAnchorDragMove(id, isEnd, nx, ny) },
                     onDragFinish = { id, _ -> handleAnchorDragFinish(id) },
                     onTap = { id, _ -> handleAnchorTap(id) }
@@ -1318,6 +1333,41 @@ class OverlayService : Service(), ControlBarView.Listener {
                 }
             }
             endAnchorLps.remove(target.id)
+        }
+    }
+
+    private fun refreshAnchorSizes() {
+        for (target in targets) {
+            anchorViews[target.id]?.let { view ->
+                if (view.updateSizeScale(anchorSizeScale)) {
+                    anchorLps[target.id]?.let { lp ->
+                        lp.width = view.viewSizePx
+                        lp.height = view.viewSizePx
+                        lp.x = (target.x - view.halfSizePx).roundToInt()
+                        lp.y = (target.y - view.halfSizePx).roundToInt()
+                        view.syncWindowPosition(lp.x, lp.y)
+                        try {
+                            windowManager.updateViewLayout(view, lp)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+            }
+            endAnchorViews[target.id]?.let { endView ->
+                if (endView.updateSizeScale(anchorSizeScale)) {
+                    endAnchorLps[target.id]?.let { lp ->
+                        lp.width = endView.viewSizePx
+                        lp.height = endView.viewSizePx
+                        lp.x = (target.endX - endView.halfSizePx).roundToInt()
+                        lp.y = (target.endY - endView.halfSizePx).roundToInt()
+                        endView.syncWindowPosition(lp.x, lp.y)
+                        try {
+                            windowManager.updateViewLayout(endView, lp)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+            }
         }
     }
 

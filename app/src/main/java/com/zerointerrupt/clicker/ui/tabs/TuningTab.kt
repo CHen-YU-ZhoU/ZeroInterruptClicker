@@ -182,11 +182,11 @@ private fun ClickTuningCard(
             SliderBlock(
                 label = "点击间隔",
                 valueBadge = "${state.intervalMs} ms",
-                value = state.intervalMs.coerceIn(5L, 500L).toFloat(),
-                valueRange = 5f..500f,
+                value = state.intervalMs.coerceIn(0L, 200L).toFloat(),
+                valueRange = 0f..200f,
                 enabled = isCustomTier,
                 onValueChange = { raw ->
-                    val next = raw.roundToLong().coerceIn(5L, 500L)
+                    val next = raw.roundToLong().coerceIn(0L, 200L)
                     if (next != state.intervalMs) {
                         onHaptic()
                         callbacks.onIntervalChange(next, false)
@@ -200,11 +200,11 @@ private fun ClickTuningCard(
             SliderBlock(
                 label = "按压时长",
                 valueBadge = "${state.pressDurationMs} ms",
-                value = state.pressDurationMs.coerceIn(8L, 300L).toFloat(),
-                valueRange = 8f..300f,
+                value = state.pressDurationMs.coerceIn(0L, 120L).toFloat(),
+                valueRange = 0f..120f,
                 enabled = isCustomTier,
                 onValueChange = { raw ->
-                    val next = raw.roundToLong().coerceIn(8L, 300L)
+                    val next = raw.roundToLong().coerceIn(0L, 120L)
                     if (next != state.pressDurationMs) {
                         onHaptic()
                         callbacks.onPressChange(next, false)
@@ -274,6 +274,29 @@ private fun InteractionTuningCard(
                 },
                 onValueChangeFinished = {
                     callbacks.onLockedAlphaChange(state.lockedAnchorAlpha, true)
+                }
+            )
+
+            SliderBlock(
+                label = "锚点大小",
+                valueBadge = "${(state.anchorSizeScale * 100f).roundToInt()}%",
+                value = state.anchorSizeScale.coerceIn(
+                    ClickGlobalSettings.MIN_ANCHOR_SIZE_SCALE,
+                    ClickGlobalSettings.MAX_ANCHOR_SIZE_SCALE
+                ),
+                valueRange = ClickGlobalSettings.MIN_ANCHOR_SIZE_SCALE..
+                    ClickGlobalSettings.MAX_ANCHOR_SIZE_SCALE,
+                onValueChange = { raw ->
+                    val stepPct = ((raw * 100f) / 5f).roundToInt() * 5
+                    val clampedPct = stepPct.coerceIn(60, 150)
+                    val curPct = (state.anchorSizeScale * 100f).roundToInt()
+                    if (clampedPct != curPct) {
+                        onHaptic()
+                        callbacks.onAnchorSizeScaleChange(clampedPct / 100f, false)
+                    }
+                },
+                onValueChangeFinished = {
+                    callbacks.onAnchorSizeScaleChange(state.anchorSizeScale, true)
                 }
             )
 

@@ -2006,11 +2006,12 @@ class TouchMuxUserService() : ITouchMuxService.Stub() {
                                 else -> {
                                     val pressMs = sampleGaussianMs(
                                         st.config.pressDurationMs,
-                                        useTapJitter,
-                                        8L,
+                                        useTapJitter && st.config.pressDurationMs >= 2L,
+                                        0L,
                                         if (act == ACTION_HOLD) 30_000L else 5_000L
                                     )
-                                    st.nextDeadlineNs = nowNs + pressMs * 1_000_000L
+                                    val pressNs = if (pressMs > 0L) pressMs * 1_000_000L else 500_000L
+                                    st.nextDeadlineNs = nowNs + pressNs
                                 }
                             }
                         } else {
@@ -2081,8 +2082,22 @@ class TouchMuxUserService() : ITouchMuxService.Stub() {
                     st.pressed = false
                     st.swipeFinalReached = false
                     st.pointerId = -1
-                    val intervalMs = if (handoffOut) 0L else sampleGaussianMs(st.config.intervalMs, useTapJitter, 5L, 60_000L)
-                    st.nextDeadlineNs = nowNs + intervalMs * 1_000_000L
+                    val intervalMs = if (handoffOut) {
+                        0L
+                    } else {
+                        sampleGaussianMs(
+                            st.config.intervalMs,
+                            useTapJitter && st.config.intervalMs >= 2L,
+                            0L,
+                            60_000L
+                        )
+                    }
+                    val intervalNs = if (!handoffOut && intervalMs <= 0L && st.config.pressDurationMs <= 0L) {
+                        500_000L
+                    } else {
+                        intervalMs * 1_000_000L
+                    }
+                    st.nextDeadlineNs = nowNs + intervalNs
                     return true
                 }
 

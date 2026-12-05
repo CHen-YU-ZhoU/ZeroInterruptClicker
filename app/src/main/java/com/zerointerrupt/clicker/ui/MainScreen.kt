@@ -66,6 +66,7 @@ import com.zerointerrupt.clicker.ui.components.AnimatedTabIcon
 import com.zerointerrupt.clicker.ui.components.SetupWizardBottomSheet
 import com.zerointerrupt.clicker.ui.tabs.HomeTab
 import com.zerointerrupt.clicker.ui.tabs.LabTab
+import com.zerointerrupt.clicker.ui.tabs.LogsTab
 import com.zerointerrupt.clicker.ui.tabs.PresetsTab
 import com.zerointerrupt.clicker.ui.tabs.TuningTab
 
@@ -86,9 +87,27 @@ fun MainScreen(
     val cs = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
 
+    val visibleTabs = remember(state.logCaptureEnabled) {
+        if (state.logCaptureEnabled) {
+            listOf(MainTab.HOME, MainTab.PRESETS, MainTab.TUNING, MainTab.LOGS, MainTab.LAB)
+        } else {
+            listOf(MainTab.HOME, MainTab.PRESETS, MainTab.TUNING, MainTab.LAB)
+        }
+    }
+
+    LaunchedEffect(state.logCaptureEnabled) {
+        if (!state.logCaptureEnabled && currentTab == MainTab.LOGS) {
+            currentTab = MainTab.LAB
+        }
+    }
+
     LaunchedEffect(requestedTab) {
         if (requestedTab != null) {
-            currentTab = requestedTab
+            currentTab = if (requestedTab == MainTab.LOGS && !state.logCaptureEnabled) {
+                MainTab.LAB
+            } else {
+                requestedTab
+            }
             onConsumeRequestedTab()
         }
     }
@@ -135,7 +154,7 @@ fun MainScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            MainTab.entries.forEach { tab ->
+                            visibleTabs.forEach { tab ->
                                 val selected = currentTab == tab
                                 ClassicM3NavBarItem(
                                     tab = tab,
@@ -181,6 +200,7 @@ fun MainScreen(
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 bottomBar = {
                     ClassicM3NavigationBar(
+                        tabs = visibleTabs,
                         currentTab = currentTab,
                         onSelectTab = { currentTab = it }
                     )
@@ -221,6 +241,7 @@ fun MainScreen(
 
 @Composable
 private fun ClassicM3NavigationBar(
+    tabs: List<MainTab>,
     currentTab: MainTab,
     onSelectTab: (MainTab) -> Unit
 ) {
@@ -239,7 +260,7 @@ private fun ClassicM3NavigationBar(
                 .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            MainTab.entries.forEach { tab ->
+            tabs.forEach { tab ->
                 val selected = tab == currentTab
                 ClassicM3NavBarItem(
                     tab = tab,
@@ -406,6 +427,10 @@ private fun TabContentHost(
                 callbacks = callbacks
             )
             MainTab.TUNING -> TuningTab(
+                state = state,
+                callbacks = callbacks
+            )
+            MainTab.LOGS -> LogsTab(
                 state = state,
                 callbacks = callbacks
             )
