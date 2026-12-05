@@ -3734,11 +3734,12 @@ void TouchMuxEngine::stepVirtualTargets(int64_t now) {
             } else {
                 int64_t pressMs = sampleDurationMs(
                     vt.config.pressDurationMs,
-                    useTapJitter,
-                    8,
+                    useTapJitter && vt.config.pressDurationMs >= 2,
+                    0,
                     act == ActionType::HOLD ? 30000 : 5000
                 );
-                vt.nextDeadlineNs = now + pressMs * 1000000LL;
+                int64_t pressNs = (pressMs > 0) ? (pressMs * 1000000LL) : 500000LL;
+                vt.nextDeadlineNs = now + pressNs;
             }
             return false;
         }
@@ -3811,8 +3812,17 @@ void TouchMuxEngine::stepVirtualTargets(int64_t now) {
         vt.isPressed = false;
         vt.swipeFinalReached = false;
 
-        int64_t intervalMs = handoffOut ? 0 : sampleDurationMs(vt.config.intervalMs, useTapJitter, 5, 60000);
-        vt.nextDeadlineNs = now + intervalMs * 1000000LL;
+        int64_t intervalMs = handoffOut ? 0 : sampleDurationMs(
+            vt.config.intervalMs,
+            useTapJitter && vt.config.intervalMs >= 2,
+            0,
+            60000
+        );
+        int64_t intervalNs = intervalMs * 1000000LL;
+        if (!handoffOut && intervalNs == 0 && vt.config.pressDurationMs <= 0) {
+            intervalNs = 500000LL;
+        }
+        vt.nextDeadlineNs = now + intervalNs;
         return true;
     };
 
@@ -3963,8 +3973,8 @@ void TouchMuxEngine::stepVirtualTargets(int64_t now) {
                     if (st.completedRepeats < st.repeatCount) {
                         int64_t waitMs = sampleDurationMs(
                             vt.config.intervalMs,
-                            isTapStage && vt.config.microJitter,
-                            5,
+                            isTapStage && vt.config.microJitter && vt.config.intervalMs >= 2,
+                            0,
                             60000
                         );
                         vt.nextDeadlineNs = now + waitMs * 1000000LL;

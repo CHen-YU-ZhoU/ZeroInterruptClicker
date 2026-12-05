@@ -28,15 +28,25 @@ class AnchorPointView(
     context: Context,
     val targetId: Int,
     val isEndHandle: Boolean = false,
+    initialSizeScale: Float = 1.0f,
     private val onDragMove: (targetId: Int, isEnd: Boolean, newLpX: Int, newLpY: Int) -> Unit,
     private val onDragFinish: (targetId: Int, isEnd: Boolean) -> Unit,
     private val onTap: (targetId: Int, isEnd: Boolean) -> Unit
 ) : View(context) {
 
-    val viewSizePx: Int = ((if (isEndHandle) 42f else 52f) * resources.displayMetrics.density).roundToInt().let {
-        if (it % 2 == 0) it else it + 1
+    var sizeScale: Float = initialSizeScale.coerceIn(0.60f, 1.50f)
+        private set
+
+    var viewSizePx: Int = computeViewSizePx(sizeScale)
+        private set
+    var halfSizePx: Int = viewSizePx / 2
+        private set
+
+    private fun computeViewSizePx(scale: Float): Int {
+        val raw = ((if (isEndHandle) 42f else 52f) * scale * resources.displayMetrics.density).roundToInt()
+        val clamped = raw.coerceAtLeast((24f * resources.displayMetrics.density).roundToInt())
+        return if (clamped % 2 == 0) clamped else clamped + 1
     }
-    val halfSizePx: Int = viewSizePx / 2
 
     private var indexNumber: Int = 1
     private var targetEnabled: Boolean = true
@@ -102,11 +112,34 @@ class AnchorPointView(
             setColor(Color.WHITE)
         }
         foreground = RippleDrawable(ColorStateList.valueOf(0x55FFFFFF), null, rippleMask)
+        applyScaledPaintMetrics()
     }
 
     fun syncWindowPosition(lpX: Int, lpY: Int) {
         currentLpX = lpX
         currentLpY = lpY
+    }
+
+    fun updateSizeScale(scale: Float): Boolean {
+        val clamped = scale.coerceIn(0.60f, 1.50f)
+        if (kotlin.math.abs(clamped - sizeScale) < 0.005f) return false
+        sizeScale = clamped
+        viewSizePx = computeViewSizePx(clamped)
+        halfSizePx = viewSizePx / 2
+        applyScaledPaintMetrics()
+        requestLayout()
+        invalidate()
+        return true
+    }
+
+    private fun applyScaledPaintMetrics() {
+        val d = resources.displayMetrics.density
+        val s = sizeScale
+        secondaryRingPaint.strokeWidth = (1.6f * s).coerceAtLeast(1.1f) * d
+        crosshairPaint.strokeWidth = (1.6f * s).coerceAtLeast(1.1f) * d
+        jitterRingPaint.strokeWidth = (1.1f * s).coerceAtLeast(0.9f) * d
+        textPaint.textSize = (if (isEndHandle) 11f else 13f) * s * d
+        subBadgePaint.textSize = 8.5f * s * d
     }
 
     fun setVisualState(
@@ -137,6 +170,7 @@ class AnchorPointView(
         val cx = width * 0.5f
         val cy = height * 0.5f
         val d = resources.displayMetrics.density
+        val s = sizeScale
 
         val accentColor = when {
             !targetEnabled -> Color.parseColor("#64748B")
@@ -150,13 +184,13 @@ class AnchorPointView(
         val alphaScale = if (locked) (if (running) 0.52f else 0.72f) else 0.95f
 
         if (isEndHandle) {
-            val r = 13.5f * d
+            val r = 13.5f * s * d
             fillPaint.color = accentColor
             fillPaint.alpha = if (locked) 24 else 48
             outerRingPaint.color = accentColor
             outerRingPaint.alpha = (255 * alphaScale).roundToInt()
-            outerRingPaint.strokeWidth = (if (selected && !locked) 2.6f else 2.0f) * d
-            outerRingPaint.pathEffect = DashPathEffect(floatArrayOf(4f * d, 3f * d), 0f)
+            outerRingPaint.strokeWidth = ((if (selected && !locked) 2.6f else 2.0f) * s).coerceAtLeast(1.4f) * d
+            outerRingPaint.pathEffect = DashPathEffect(floatArrayOf(4f * s * d, 3f * s * d), 0f)
 
             canvas.drawCircle(cx, cy, r, fillPaint)
             canvas.drawCircle(cx, cy, r, outerRingPaint)
@@ -169,13 +203,13 @@ class AnchorPointView(
             return
         }
 
-        val radius = 19f * d
+        val radius = 19f * s * d
         fillPaint.color = accentColor
         fillPaint.alpha = if (locked) 28 else 56
 
         outerRingPaint.color = accentColor
         outerRingPaint.alpha = (255 * alphaScale).roundToInt()
-        outerRingPaint.strokeWidth = (if (selected && !locked) 3.0f else 2.2f) * d
+        outerRingPaint.strokeWidth = ((if (selected && !locked) 3.0f else 2.2f) * s).coerceAtLeast(1.5f) * d
         outerRingPaint.pathEffect = null
 
         crosshairPaint.color = accentColor
@@ -187,15 +221,15 @@ class AnchorPointView(
         if (actionType == ActionType.HOLD && targetEnabled) {
             secondaryRingPaint.color = accentColor
             secondaryRingPaint.alpha = (180 * alphaScale).roundToInt()
-            canvas.drawCircle(cx, cy, radius - 4.2f * d, secondaryRingPaint)
+            canvas.drawCircle(cx, cy, radius - 4.2f * s * d, secondaryRingPaint)
         } else if (actionType == ActionType.TAP && microJitter && targetEnabled && !locked) {
             jitterRingPaint.color = accentColor
             jitterRingPaint.alpha = 150
-            canvas.drawCircle(cx, cy, 8f * d, jitterRingPaint)
+            canvas.drawCircle(cx, cy, 8f * s * d, jitterRingPaint)
         }
 
-        val innerTick = radius + 1.5f * d
-        val outerTick = radius + 5.0f * d
+        val innerTick = radius + 1.5f * s * d
+        val outerTick = radius + 5.0f * s * d
         canvas.drawLine(cx, cy - outerTick, cx, cy - innerTick, crosshairPaint)
         canvas.drawLine(cx, cy + innerTick, cx, cy + outerTick, crosshairPaint)
         canvas.drawLine(cx - outerTick, cy, cx - innerTick, cy, crosshairPaint)
@@ -203,7 +237,7 @@ class AnchorPointView(
 
         badgeBgPaint.color = accentColor
         badgeBgPaint.alpha = if (locked) 170 else 230
-        canvas.drawCircle(cx, cy, 2.2f * d, badgeBgPaint)
+        canvas.drawCircle(cx, cy, (2.2f * s).coerceAtLeast(1.5f) * d, badgeBgPaint)
 
         textPaint.alpha = (255 * alphaScale).roundToInt()
         val fontMetrics = textPaint.fontMetrics
@@ -216,7 +250,7 @@ class AnchorPointView(
             val by = cy + radius * 0.68f
             badgeBgPaint.color = accentColor
             badgeBgPaint.alpha = 235
-            canvas.drawCircle(bx, by, 6.2f * d, badgeBgPaint)
+            canvas.drawCircle(bx, by, 6.2f * s * d, badgeBgPaint)
             val sfm = subBadgePaint.fontMetrics
             canvas.drawText(tag, bx, by - (sfm.ascent + sfm.descent) * 0.5f, subBadgePaint)
         }

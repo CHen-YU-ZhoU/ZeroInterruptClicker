@@ -68,6 +68,7 @@ fun AnimatedTabIcon(
                 MainTab.HOME -> 700
                 MainTab.PRESETS -> 780
                 MainTab.TUNING -> 740
+                MainTab.LOGS -> 720
                 MainTab.LAB -> 860
             }
             anim.animateTo(
@@ -91,8 +92,81 @@ fun AnimatedTabIcon(
             MainTab.HOME -> drawAnimatedHomeIcon(u, selected, progress, tint)
             MainTab.PRESETS -> drawAnimatedPresetsIcon(u, selected, progress, tint)
             MainTab.TUNING -> drawAnimatedTuningIcon(u, selected, progress, tint)
+            MainTab.LOGS -> drawAnimatedLogsIcon(u, selected, progress, tint)
             MainTab.LAB -> drawAnimatedLabIcon(u, selected, progress, tint)
         }
+    }
+}
+
+private fun DrawScope.drawAnimatedLogsIcon(
+    u: Float,
+    selected: Boolean,
+    t: Float,
+    color: Color
+) {
+    val docLeft = 5.2f * u
+    val docTop = 3.8f * u
+    val docW = 13.6f * u
+    val docH = 16.4f * u
+    val docCorner = CornerRadius(2.6f * u, 2.6f * u)
+
+    if (!selected) {
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(docLeft, docTop),
+            size = Size(docW, docH),
+            cornerRadius = docCorner,
+            style = Stroke(width = 1.9f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        val strokeW = 1.8f * u
+        drawLine(color, Offset(8.4f * u, 8.6f * u), Offset(15.6f * u, 8.6f * u), strokeW, StrokeCap.Round)
+        drawLine(color, Offset(8.4f * u, 12.0f * u), Offset(15.6f * u, 12.0f * u), strokeW, StrokeCap.Round)
+        drawLine(color, Offset(8.4f * u, 15.4f * u), Offset(13.2f * u, 15.4f * u), strokeW, StrokeCap.Round)
+        return
+    }
+
+    drawRoundRect(
+        color = color,
+        topLeft = Offset(docLeft, docTop),
+        size = Size(docW, docH),
+        cornerRadius = docCorner
+    )
+
+    val p1 = EaseOutCubic.transform((t / 0.45f).coerceIn(0f, 1f))
+    val p2 = EaseOutCubic.transform(((t - 0.16f) / 0.45f).coerceIn(0f, 1f))
+    val p3 = EaseOutCubic.transform(((t - 0.32f) / 0.45f).coerceIn(0f, 1f))
+    val cutStroke = 1.9f * u
+    val xStart = 8.4f * u
+
+    if (p1 > 0.02f) {
+        drawLine(
+            color = Color.Black,
+            start = Offset(xStart, 8.6f * u),
+            end = Offset(xStart + 7.2f * u * p1, 8.6f * u),
+            strokeWidth = cutStroke,
+            cap = StrokeCap.Round,
+            blendMode = BlendMode.Clear
+        )
+    }
+    if (p2 > 0.02f) {
+        drawLine(
+            color = Color.Black,
+            start = Offset(xStart, 12.0f * u),
+            end = Offset(xStart + 7.2f * u * p2, 12.0f * u),
+            strokeWidth = cutStroke,
+            cap = StrokeCap.Round,
+            blendMode = BlendMode.Clear
+        )
+    }
+    if (p3 > 0.02f) {
+        drawLine(
+            color = Color.Black,
+            start = Offset(xStart, 15.4f * u),
+            end = Offset(xStart + 4.8f * u * p3, 15.4f * u),
+            strokeWidth = cutStroke,
+            cap = StrokeCap.Round,
+            blendMode = BlendMode.Clear
+        )
     }
 }
 

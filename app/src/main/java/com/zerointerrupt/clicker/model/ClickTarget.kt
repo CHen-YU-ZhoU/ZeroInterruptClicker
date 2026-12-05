@@ -194,11 +194,11 @@ data class ClickTarget(
 
     companion object {
         const val MIN_STAGE_GAP_MS = 0L
-        const val MIN_INTERVAL_MS = 5L
+        const val MIN_INTERVAL_MS = 0L
         const val MAX_INTERVAL_MS = 60_000L
         const val DEFAULT_INTERVAL_MS = 80L
 
-        const val MIN_PRESS_MS = 8L
+        const val MIN_PRESS_MS = 0L
         const val MAX_PRESS_MS = 30_000L
         const val DEFAULT_PRESS_DURATION_MS = 25L
 
@@ -484,6 +484,7 @@ data class ClickGlobalSettings(
     val autoCollapseBar: Boolean = false,
     val showMacroTrajectories: Boolean = true,
     val lockedAnchorAlpha: Float = DEFAULT_LOCKED_ALPHA,
+    val anchorSizeScale: Float = DEFAULT_ANCHOR_SIZE_SCALE,
     val themeMode: Int = THEME_SYSTEM,
     val dynamicColor: Boolean = true,
     val colorSaturationBoost: Float = DEFAULT_COLOR_SATURATION_BOOST,
@@ -497,7 +498,9 @@ data class ClickGlobalSettings(
     val rpcBridgeEnabled: Boolean = false,
     val rpcToken: String = "",
     val authMode: Int = AUTH_MODE_SHIZUKU,
-    val rootAuthorizedEver: Boolean = false
+    val rootAuthorizedEver: Boolean = false,
+    val logCaptureEnabled: Boolean = false,
+    val logLevel: Int = DEFAULT_LOG_LEVEL
 ) {
     val targetTriggerMode: Int
         get() = when {
@@ -510,6 +513,12 @@ data class ClickGlobalSettings(
         const val DEFAULT_LOCKED_ALPHA = 0.65f
         const val MIN_LOCKED_ALPHA = 0.35f
         const val MAX_LOCKED_ALPHA = 0.75f
+
+        const val DEFAULT_ANCHOR_SIZE_SCALE = 1.0f
+        const val MIN_ANCHOR_SIZE_SCALE = 0.60f
+        const val MAX_ANCHOR_SIZE_SCALE = 1.50f
+
+        const val DEFAULT_LOG_LEVEL = 1 // INFO
 
         const val TARGET_TRIGGER_OFF = 0
         const val TARGET_TRIGGER_TAP = 1
@@ -576,6 +585,7 @@ object ClickConfigStore {
     private const val KEY_AUTO_COLLAPSE_BAR = "auto_collapse_bar"
     private const val KEY_SHOW_MACRO_TRAJECTORIES = "show_macro_trajectories"
     private const val KEY_LOCKED_ANCHOR_ALPHA = "locked_anchor_alpha"
+    private const val KEY_ANCHOR_SIZE_SCALE = "anchor_size_scale"
     private const val KEY_THEME_MODE = "theme_mode"
     private const val KEY_DYNAMIC_COLOR = "dynamic_color"
     private const val KEY_COLOR_SAT_BOOST = "color_sat_boost_v2"
@@ -590,6 +600,8 @@ object ClickConfigStore {
     private const val KEY_RPC_TOKEN = "rpc_token"
     private const val KEY_AUTH_MODE = "auth_mode"
     private const val KEY_ROOT_AUTHORIZED_EVER = "root_authorized_ever"
+    private const val KEY_LOG_CAPTURE_ENABLED = "log_capture_enabled"
+    private const val KEY_LOG_LEVEL = "log_level"
     private const val KEY_MIGRATED_CONCURRENT_ZERO = "migrated_concurrent_zero_v3"
 
     private const val KEY_CONTROL_BAR_X = "control_bar_x"
@@ -656,6 +668,8 @@ object ClickConfigStore {
             showMacroTrajectories = prefs.getBoolean(KEY_SHOW_MACRO_TRAJECTORIES, true),
             lockedAnchorAlpha = prefs.getFloat(KEY_LOCKED_ANCHOR_ALPHA, ClickGlobalSettings.DEFAULT_LOCKED_ALPHA)
                 .coerceIn(ClickGlobalSettings.MIN_LOCKED_ALPHA, ClickGlobalSettings.MAX_LOCKED_ALPHA),
+            anchorSizeScale = prefs.getFloat(KEY_ANCHOR_SIZE_SCALE, ClickGlobalSettings.DEFAULT_ANCHOR_SIZE_SCALE)
+                .coerceIn(ClickGlobalSettings.MIN_ANCHOR_SIZE_SCALE, ClickGlobalSettings.MAX_ANCHOR_SIZE_SCALE),
             themeMode = prefs.getInt(KEY_THEME_MODE, ClickGlobalSettings.THEME_SYSTEM)
                 .coerceIn(ClickGlobalSettings.THEME_SYSTEM, ClickGlobalSettings.THEME_DARK),
             dynamicColor = prefs.getBoolean(KEY_DYNAMIC_COLOR, true),
@@ -685,7 +699,9 @@ object ClickConfigStore {
             rpcToken = token,
             authMode = prefs.getInt(KEY_AUTH_MODE, ClickGlobalSettings.AUTH_MODE_SHIZUKU)
                 .coerceIn(ClickGlobalSettings.AUTH_MODE_SHIZUKU, ClickGlobalSettings.AUTH_MODE_ROOT),
-            rootAuthorizedEver = prefs.getBoolean(KEY_ROOT_AUTHORIZED_EVER, false)
+            rootAuthorizedEver = prefs.getBoolean(KEY_ROOT_AUTHORIZED_EVER, false),
+            logCaptureEnabled = prefs.getBoolean(KEY_LOG_CAPTURE_ENABLED, false),
+            logLevel = prefs.getInt(KEY_LOG_LEVEL, ClickGlobalSettings.DEFAULT_LOG_LEVEL).coerceIn(0, 4)
         )
     }
 
@@ -710,6 +726,13 @@ object ClickConfigStore {
                 settings.lockedAnchorAlpha.coerceIn(
                     ClickGlobalSettings.MIN_LOCKED_ALPHA,
                     ClickGlobalSettings.MAX_LOCKED_ALPHA
+                )
+            )
+            .putFloat(
+                KEY_ANCHOR_SIZE_SCALE,
+                settings.anchorSizeScale.coerceIn(
+                    ClickGlobalSettings.MIN_ANCHOR_SIZE_SCALE,
+                    ClickGlobalSettings.MAX_ANCHOR_SIZE_SCALE
                 )
             )
             .putInt(KEY_THEME_MODE, settings.themeMode)
@@ -750,6 +773,8 @@ object ClickConfigStore {
                 )
             )
             .putBoolean(KEY_ROOT_AUTHORIZED_EVER, settings.rootAuthorizedEver)
+            .putBoolean(KEY_LOG_CAPTURE_ENABLED, settings.logCaptureEnabled)
+            .putInt(KEY_LOG_LEVEL, settings.logLevel.coerceIn(0, 4))
             .apply()
     }
 

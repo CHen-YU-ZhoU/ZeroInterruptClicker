@@ -1,10 +1,15 @@
 package com.zerointerrupt.clicker.ui.tabs
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -26,10 +31,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -60,9 +67,11 @@ import com.zerointerrupt.clicker.ui.components.CheckSwitch
 import com.zerointerrupt.clicker.ui.components.ExpressiveCard
 import com.zerointerrupt.clicker.ui.components.ExpressiveConnectedGroup
 import com.zerointerrupt.clicker.ui.components.ExpressiveOption
+import com.zerointerrupt.clicker.ui.components.LogDiagnosticsSection
 import com.zerointerrupt.clicker.ui.components.SlotMatrixStrip
 import com.zerointerrupt.clicker.ui.components.StickyBlurredPageHeader
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun LabTab(
     state: MainUiState,
@@ -192,23 +201,52 @@ fun LabTab(
                             color = cs.onSurfaceVariant
                         )
                     }
-                    FilledTonalButton(
-                        onClick = callbacks.onCheckUpdate,
-                        shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                        modifier = Modifier.height(36.dp)
-                    ) {
-                        Text(
-                            text = "检查更新",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
+                    AnimatedContent(
+                        targetState = state.isCheckingUpdate,
+                        transitionSpec = {
+                            (fadeIn(tween(180)) + scaleIn(tween(220), initialScale = 0.82f)) togetherWith
+                                (fadeOut(tween(140)) + scaleOut(tween(160), targetScale = 0.82f))
+                        },
+                        contentAlignment = Alignment.Center,
+                        label = "checkUpdateMorph"
+                    ) { checking ->
+                        if (checking) {
+                            Box(
+                                modifier = Modifier
+                                    .height(38.dp)
+                                    .padding(horizontal = 16.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                LoadingIndicator(
+                                    color = cs.primary,
+                                    modifier = Modifier.size(38.dp)
+                                )
+                            }
+                        } else {
+                            FilledTonalButton(
+                                onClick = callbacks.onCheckUpdate,
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                modifier = Modifier.height(36.dp)
+                            ) {
+                                Text(
+                                    text = "检查更新",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
+
+        LogDiagnosticsSection(
+            state = state,
+            callbacks = callbacks
+        )
 
         ExpressiveCard(
             modifier = Modifier
@@ -414,46 +452,6 @@ private fun ProHardwareConsoleCard(
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                 ) {
                     Text("释放独占", maxLines = 1, fontSize = 12.sp)
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilledTonalButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        callbacks.onCaptureTouchEvents(true)
-                    },
-                    enabled = !state.touchCaptureRunning,
-                    shape = CircleShape,
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
-                ) {
-                    Text(
-                        text = if (state.touchCaptureRunning) "采集中(4s)请划屏…" else "精简抓包",
-                        maxLines = 1,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-                OutlinedButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        callbacks.onCaptureTouchEvents(false)
-                    },
-                    enabled = !state.touchCaptureRunning,
-                    shape = CircleShape,
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
-                ) {
-                    Text(
-                        text = if (state.touchCaptureRunning) "采集中…" else "完整抓包",
-                        maxLines = 1,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
                 }
             }
 

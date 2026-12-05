@@ -1,6 +1,7 @@
 package com.zerointerrupt.clicker.ui
 
 import com.zerointerrupt.clicker.BuildConfig
+import com.zerointerrupt.clicker.logging.AppLogEntry
 import com.zerointerrupt.clicker.model.ActionType
 import com.zerointerrupt.clicker.model.ClickGlobalSettings
 import com.zerointerrupt.clicker.model.ClickPreset
@@ -14,6 +15,7 @@ enum class MainTab(val title: String) {
     HOME("启动"),
     PRESETS("方案"),
     TUNING("调校"),
+    LOGS("日志"),
     LAB("实验室")
 }
 
@@ -33,12 +35,16 @@ data class MainUiState(
     val selfCheckPassed: Boolean,
     val selfCheckRemainingMs: Long,
     val selfCheckTimeoutMs: Long,
+    val selfCheckStatusMessage: String? = null,
+    val selfCheckStatusIsError: Boolean = false,
+    val wizardNoticeMessage: String? = null,
     val tuningTier: Int = ClickGlobalSettings.TIER_CUSTOM,
     val intervalMs: Long,
     val pressDurationMs: Long,
     val microJitter: Boolean,
     val jitterRadiusPx: Float,
     val lockedAnchorAlpha: Float,
+    val anchorSizeScale: Float = ClickGlobalSettings.DEFAULT_ANCHOR_SIZE_SCALE,
     val autoLockOnStart: Boolean,
     val autoCollapseBar: Boolean,
     val showMacroTrajectories: Boolean = true,
@@ -60,7 +66,10 @@ data class MainUiState(
     val rpcBridgeEnabled: Boolean = false,
     val rpcToken: String = "",
     val rpcServerRunning: Boolean = false,
-    val touchCaptureRunning: Boolean = false,
+    val logCaptureEnabled: Boolean = false,
+    val logLevel: Int = ClickGlobalSettings.DEFAULT_LOG_LEVEL,
+    val logEntries: List<AppLogEntry> = emptyList(),
+    val isCheckingUpdate: Boolean = false,
     val appVersionName: String = BuildConfig.VERSION_NAME
 ) {
     val activePreset: ClickPreset?
@@ -96,6 +105,7 @@ data class MainScreenCallbacks(
     val onMicroJitterChange: (Boolean) -> Unit,
     val onJitterRadiusChange: (Float, Boolean) -> Unit,
     val onLockedAlphaChange: (Float, Boolean) -> Unit,
+    val onAnchorSizeScaleChange: (Float, Boolean) -> Unit = { _, _ -> },
     val onAutoLockChange: (Boolean) -> Unit,
     val onAutoCollapseChange: (Boolean) -> Unit,
     val onShowMacroTrajectoriesChange: (Boolean) -> Unit,
@@ -153,6 +163,11 @@ data class MainScreenCallbacks(
     val onRpcBridgeEnabledChange: (Boolean) -> Unit,
     val onResetRpcToken: () -> Unit,
     val onCopyText: (label: String, text: String) -> Unit,
-    val onCaptureTouchEvents: (compact: Boolean) -> Unit = {},
+    val onLogCaptureEnabledChange: (Boolean) -> Unit = {},
+    val onLogLevelChange: (Int) -> Unit = {},
+    val onCaptureDiagnosticSnapshot: () -> Unit = {},
+    val onDeleteLogEntry: (Long) -> Unit = {},
+    val onClearAllLogs: () -> Unit = {},
+    val onExportLogs: (List<AppLogEntry>) -> Unit = {},
     val onCheckUpdate: () -> Unit = {}
 )

@@ -1173,9 +1173,9 @@ private fun CarouselItemScope.PresetCarouselCard(
     // Material3 1.3.1's CarouselItemScope.maskClip forgets to key remember() on `shape`,
     // freezing corner radius on first composition. Building the masked GenericShape with
     // `cornerRadius` in the remember keys guarantees live 120fps Bezier corner morphing.
-    val liveMaskShape = remember(carouselItemInfo, density, cornerRadius) {
+    val liveMaskShape = remember(carouselItemDrawInfo, density, cornerRadius) {
         GenericShape { size, direction ->
-            val rect = carouselItemInfo.maskRect.intersect(size.toRect())
+            val rect = carouselItemDrawInfo.maskRect.intersect(size.toRect())
             addOutline(
                 SmoothRoundedCornerShape(cornerRadius).createOutline(rect.size, direction, density)
             )
@@ -1183,8 +1183,8 @@ private fun CarouselItemScope.PresetCarouselCard(
         }
     }
     val fadeModifier = Modifier.graphicsLayer {
-        val maxW = carouselItemInfo.maxSize
-        val visFrac = if (maxW > 4f) (carouselItemInfo.maskRect.width / maxW).coerceIn(0f, 1f) else 1f
+        val maxW = carouselItemDrawInfo.maxSize
+        val visFrac = if (maxW > 4f) (carouselItemDrawInfo.maskRect.width / maxW).coerceIn(0f, 1f) else 1f
         alpha = ((visFrac - 0.60f) / 0.20f).coerceIn(0f, 1f)
     }
 

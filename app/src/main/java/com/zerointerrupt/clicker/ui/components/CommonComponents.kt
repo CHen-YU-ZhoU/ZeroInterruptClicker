@@ -561,6 +561,21 @@ fun SetupWizardBottomSheet(
                 height = 44.dp
             )
 
+            if (!state.wizardNoticeMessage.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = cs.tertiaryContainer.copy(alpha = 0.72f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = state.wizardNoticeMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onTertiaryContainer,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                    )
+                }
+            }
+
             HorizontalPager(
                 state = pagerState,
                 userScrollEnabled = !calibrating,
@@ -790,6 +805,7 @@ private fun TouchCalibrationStepCard(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            val sec = ((state.selfCheckRemainingMs + 999L) / 1000L).coerceAtLeast(1L)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -820,9 +836,9 @@ private fun TouchCalibrationStepCard(
                         text = when {
                             !channelConnected -> lockedHint
                             !calibrationNeeded -> "当前后端无需硬件独占校准，可直接开启"
-                            testing -> "请滑动屏幕测试触控，正常后点击确认"
+                            testing -> "请先滑动屏幕测试，正常后点击下方按钮；若无法点击，等待 ${sec} 秒自动恢复"
                             state.selfCheckPassed -> "已通过，零断触引擎就绪"
-                            else -> "验证物理触控合流并开启安全回滚保护"
+                            else -> "临时接管物理触控以验证兼容性；若失灵，5 秒后自动恢复"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant
@@ -830,8 +846,30 @@ private fun TouchCalibrationStepCard(
                 }
             }
 
+            if (!testing && !state.selfCheckStatusMessage.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (state.selfCheckStatusIsError) {
+                        cs.errorContainer
+                    } else {
+                        cs.secondaryContainer
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = state.selfCheckStatusMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (state.selfCheckStatusIsError) {
+                            cs.onErrorContainer
+                        } else {
+                            cs.onSecondaryContainer
+                        },
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
+
             if (testing && channelConnected) {
-                val sec = (state.selfCheckRemainingMs + 999L) / 1000L
                 val smoothProgress = remember { Animatable(1f) }
                 LaunchedEffect(testing) {
                     smoothProgress.snapTo(1f)
@@ -847,24 +885,15 @@ private fun TouchCalibrationStepCard(
                     progress = { smoothProgress.value },
                     modifier = Modifier.fillMaxWidth()
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                Button(
+                    onClick = callbacks.onConfirmSelfCheck,
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    OutlinedButton(
-                        onClick = callbacks.onRollbackSelfCheck,
-                        shape = CircleShape,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("立即回滚")
-                    }
-                    Button(
-                        onClick = callbacks.onConfirmSelfCheck,
-                        shape = CircleShape,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("触控正常 (${sec}s)")
-                    }
+                    Text(
+                        text = "确认触控正常 (${sec}s)",
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             } else {
                 Row(
