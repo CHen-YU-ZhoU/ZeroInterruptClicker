@@ -1,17 +1,12 @@
 package com.zerointerrupt.clicker.ui.tabs
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,13 +37,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -79,8 +70,6 @@ fun LabTab(
     modifier: Modifier = Modifier
 ) {
     val cs = MaterialTheme.colorScheme
-    val haptic = LocalHapticFeedback.current
-    var versionTapCount by remember { mutableIntStateOf(0) }
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(
@@ -248,82 +237,8 @@ fun LabTab(
             callbacks = callbacks
         )
 
-        ExpressiveCard(
-            modifier = Modifier
-                .clip(RoundedCornerShape(24.dp))
-                .clickable(enabled = !state.proModeEnabled) {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    val next = versionTapCount + 1
-                    if (next >= 7) {
-                        versionTapCount = 0
-                        callbacks.onProModeChange(true)
-                    } else {
-                        versionTapCount = next
-                    }
-                }
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(18.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_lab),
-                        contentDescription = null,
-                        tint = cs.primary,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Column {
-                        Text(
-                            text = if (state.proModeEnabled) {
-                                "版本 v${state.appVersionName} · 专业模式"
-                            } else {
-                                "版本 v${state.appVersionName}"
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        if (!state.proModeEnabled && versionTapCount in 1..6) {
-                            Text(
-                                text = "还差 ${7 - versionTapCount} 次",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = cs.primary
-                            )
-                        }
-                    }
-                }
-
-                if (state.proModeEnabled) {
-                    CheckSwitch(
-                        checked = true,
-                        onCheckedChange = { enabled ->
-                            if (!enabled) {
-                                versionTapCount = 0
-                                callbacks.onProModeChange(false)
-                            }
-                        }
-                    )
-                }
-            }
-        }
-
-        AnimatedVisibility(
-            visible = state.proModeEnabled,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically()
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                ProHardwareConsoleCard(state = state, callbacks = callbacks)
-                ProRpcBridgeCard(state = state, callbacks = callbacks)
-            }
-        }
+        ProHardwareConsoleCard(state = state, callbacks = callbacks)
+        ProRpcBridgeCard(state = state, callbacks = callbacks)
 
         Spacer(Modifier.height(18.dp))
         }
@@ -344,9 +259,7 @@ private fun ProHardwareConsoleCard(
     val haptic = LocalHapticFeedback.current
     val snap = state.engineSnapshot
 
-    ExpressiveCard(
-        border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.28f))
-    ) {
+    ExpressiveCard {
         Column(
             modifier = Modifier.padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -514,9 +427,7 @@ private fun ProRpcBridgeCard(
         """.trimIndent()
     }
 
-    ExpressiveCard(
-        border = BorderStroke(1.dp, cs.tertiary.copy(alpha = 0.30f))
-    ) {
+    ExpressiveCard {
         Column(
             modifier = Modifier.padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)

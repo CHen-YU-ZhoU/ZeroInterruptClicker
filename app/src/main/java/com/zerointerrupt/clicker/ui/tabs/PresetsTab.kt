@@ -55,6 +55,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -120,7 +121,6 @@ import com.zerointerrupt.clicker.model.RawMacroCodec
 import com.zerointerrupt.clicker.ui.MainScreenCallbacks
 import com.zerointerrupt.clicker.ui.MainUiState
 import com.zerointerrupt.clicker.ui.components.AnimatedSwipeTrashIcon
-import com.zerointerrupt.clicker.ui.components.BatchCreateEmptyPresetsDialog
 import com.zerointerrupt.clicker.ui.components.BatchDeletePresetsDialog
 import com.zerointerrupt.clicker.ui.components.CheckSwitch
 import com.zerointerrupt.clicker.ui.components.ExpressiveCard
@@ -131,10 +131,8 @@ import com.zerointerrupt.clicker.ui.components.ExpressiveOption
 import com.zerointerrupt.clicker.ui.components.ExpressiveSlider
 import com.zerointerrupt.clicker.ui.components.ExpressiveToggleFab
 import com.zerointerrupt.clicker.ui.components.ImportJsonDialog
-import com.zerointerrupt.clicker.ui.components.LocalPopupDismiss
 import com.zerointerrupt.clicker.ui.components.OverflowMenuAction
 import com.zerointerrupt.clicker.ui.components.PageTopHeader
-import com.zerointerrupt.clicker.ui.components.PredictiveOriginDialog
 import com.zerointerrupt.clicker.ui.components.PresetMiniCanvas
 import com.zerointerrupt.clicker.ui.components.PresetNameDialog
 import com.zerointerrupt.clicker.ui.components.PresetTreeFreezeDialog
@@ -171,17 +169,12 @@ fun PresetsTab(
     var batchImportInitialText by remember { mutableStateOf("") }
     var showTreeFreezeDialog by remember { mutableStateOf(false) }
     var showBatchDeleteDialog by remember { mutableStateOf(false) }
-    var showBatchCreateDialog by remember { mutableStateOf(false) }
     var editingTarget by remember { mutableStateOf<ClickTarget?>(null) }
     var showNewTargetDialog by remember { mutableStateOf(false) }
     var showLoopCountDialog by remember { mutableStateOf(false) }
 
-    var headerMenuOrigin by remember { mutableStateOf<Rect?>(null) }
-    var fabAnchorOrigin by remember { mutableStateOf<Rect?>(null) }
-    var cardActionOrigin by remember { mutableStateOf<Rect?>(null) }
     var addTargetOrigin by remember { mutableStateOf<Rect?>(null) }
     var editTargetOrigin by remember { mutableStateOf<Rect?>(null) }
-    var loopChipOrigin by remember { mutableStateOf<Rect?>(null) }
 
     val treeNodes = remember(state.presets) { buildPresetTree(state.presets) }
     val visiblePresets = remember(state.presets) { state.presets.filter { !it.isFrozen } }
@@ -244,10 +237,6 @@ fun PresetsTab(
             enabled = treeNodes.size > 1,
             isDestructive = true,
             onClick = { showBatchDeleteDialog = true }
-        ),
-        OverflowMenuAction(
-            label = "批量添加空方案",
-            onClick = { showBatchCreateDialog = true }
         )
     )
 
@@ -305,18 +294,14 @@ fun PresetsTab(
                                             screenWidthPx = state.screenWidthPx,
                                             screenHeightPx = state.screenHeightPx,
                                             onSelect = { callbacks.onSelectPreset(preset.id) },
-                                            onToggleQuickTrigger = { origin ->
-                                                cardActionOrigin = origin
+                                            onToggleQuickTrigger = {
                                                 if (preset.id in state.activeQuickTriggerPresetIds) {
                                                     callbacks.onHidePresetQuickTrigger(preset.id)
                                                 } else {
                                                     quickTriggerConfigPreset = preset
                                                 }
                                             },
-                                            onRename = { origin ->
-                                                cardActionOrigin = origin
-                                                renameTargetPreset = preset
-                                            },
+                                            onRename = { renameTargetPreset = preset },
                                             onExportJson = { callbacks.onExportPresetJson(preset) },
                                             onDelete = { callbacks.onDeletePreset(preset.id) }
                                         )
@@ -348,10 +333,7 @@ fun PresetsTab(
                                         addTargetOrigin = origin
                                         showNewTargetDialog = true
                                     },
-                                    onShowLoopCountDialog = { origin ->
-                                        loopChipOrigin = origin
-                                        showLoopCountDialog = true
-                                    },
+                                    onShowLoopCountDialog = { showLoopCountDialog = true },
                                     onEditTarget = { target, origin ->
                                         editTargetOrigin = origin
                                         editingTarget = target
@@ -365,7 +347,6 @@ fun PresetsTab(
                 StickyBlurredPageHeader(
                     title = "方案",
                     menuActions = menuActions,
-                    onMenuAnchorCaptured = { headerMenuOrigin = it },
                     modifier = Modifier.align(Alignment.TopCenter)
                 )
             }
@@ -407,18 +388,14 @@ fun PresetsTab(
                                                 screenWidthPx = state.screenWidthPx,
                                                 screenHeightPx = state.screenHeightPx,
                                                 onSelect = { callbacks.onSelectPreset(preset.id) },
-                                                onToggleQuickTrigger = { origin ->
-                                                    cardActionOrigin = origin
+                                                onToggleQuickTrigger = {
                                                     if (preset.id in state.activeQuickTriggerPresetIds) {
                                                         callbacks.onHidePresetQuickTrigger(preset.id)
                                                     } else {
                                                         quickTriggerConfigPreset = preset
                                                     }
                                                 },
-                                                onRename = { origin ->
-                                                    cardActionOrigin = origin
-                                                    renameTargetPreset = preset
-                                                },
+                                                onRename = { renameTargetPreset = preset },
                                                 onExportJson = { callbacks.onExportPresetJson(preset) },
                                                 onDelete = { callbacks.onDeletePreset(preset.id) },
                                                 modifier = cardModifier
@@ -450,18 +427,14 @@ fun PresetsTab(
                                                 screenWidthPx = state.screenWidthPx,
                                                 screenHeightPx = state.screenHeightPx,
                                                 onSelect = { callbacks.onSelectPreset(preset.id) },
-                                                onToggleQuickTrigger = { origin ->
-                                                    cardActionOrigin = origin
+                                                onToggleQuickTrigger = {
                                                     if (preset.id in state.activeQuickTriggerPresetIds) {
                                                         callbacks.onHidePresetQuickTrigger(preset.id)
                                                     } else {
                                                         quickTriggerConfigPreset = preset
                                                     }
                                                 },
-                                                onRename = { origin ->
-                                                    cardActionOrigin = origin
-                                                    renameTargetPreset = preset
-                                                },
+                                                onRename = { renameTargetPreset = preset },
                                                 onExportJson = { callbacks.onExportPresetJson(preset) },
                                                 onDelete = { callbacks.onDeletePreset(preset.id) }
                                             )
@@ -490,10 +463,7 @@ fun PresetsTab(
                                     addTargetOrigin = origin
                                     showNewTargetDialog = true
                                 },
-                                onShowLoopCountDialog = { origin ->
-                                    loopChipOrigin = origin
-                                    showLoopCountDialog = true
-                                },
+                                onShowLoopCountDialog = { showLoopCountDialog = true },
                                 onEditTarget = { target, origin ->
                                     editTargetOrigin = origin
                                     editingTarget = target
@@ -509,7 +479,6 @@ fun PresetsTab(
                 StickyBlurredPageHeader(
                     title = "方案",
                     menuActions = menuActions,
-                    onMenuAnchorCaptured = { headerMenuOrigin = it },
                     modifier = Modifier.align(Alignment.TopCenter)
                 )
             }
@@ -545,13 +514,11 @@ fun PresetsTab(
                 fabMenuExpanded = false
                 callbacks.onStartRawMacroRecording()
             },
-            onManual = { origin ->
-                fabAnchorOrigin = origin
+            onManual = {
                 fabMenuExpanded = false
                 showCreateDialog = true
             },
-            onScript = { origin ->
-                fabAnchorOrigin = origin
+            onScript = {
                 fabMenuExpanded = false
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                 val clip = cm?.primaryClip?.getItemAt(0)?.text?.toString().orEmpty().trim()
@@ -573,7 +540,6 @@ fun PresetsTab(
             initialName = "方案 ${ClickConfigStore.nextMainPresetNumber(state.presets)}",
             confirmLabel = "创建",
             showCopySwitch = true,
-            originRect = fabAnchorOrigin,
             onDismiss = { showCreateDialog = false },
             onConfirm = { name, copyCurrent ->
                 callbacks.onCreatePreset(name, copyCurrent)
@@ -586,9 +552,7 @@ fun PresetsTab(
             mutableStateOf(displayedPreset.presetLoopCount.toString())
         }
         val parsedLoop = loopText.toIntOrNull()?.coerceIn(0, ClickTarget.MAX_REPEAT_COUNT)
-        PredictiveOriginDialog(
-            visible = true,
-            originRect = loopChipOrigin,
+        AlertDialog(
             onDismissRequest = { showLoopCountDialog = false },
             title = { Text("设置整套执行遍数", fontWeight = FontWeight.SemiBold) },
             text = {
@@ -609,18 +573,16 @@ fun PresetsTab(
                 }
             },
             confirmButton = {
-                val dismiss = LocalPopupDismiss.current ?: { showLoopCountDialog = false }
                 Button(
                     enabled = parsedLoop != null,
                     onClick = {
                         callbacks.onSetPresetLoopCount(displayedPreset.id, parsedLoop ?: 0)
-                        dismiss()
+                        showLoopCountDialog = false
                     }
                 ) { Text("确定") }
             },
             dismissButton = {
-                val dismiss = LocalPopupDismiss.current ?: { showLoopCountDialog = false }
-                TextButton(onClick = dismiss) { Text("取消") }
+                TextButton(onClick = { showLoopCountDialog = false }) { Text("取消") }
             }
         )
     }
@@ -628,7 +590,6 @@ fun PresetsTab(
     if (showScriptDialog) {
         ScriptImportDialog(
             initialText = scriptInitialText,
-            originRect = fabAnchorOrigin,
             onDismiss = { showScriptDialog = false },
             onImport = { script ->
                 callbacks.onImportPresetScript(script)
@@ -642,7 +603,6 @@ fun PresetsTab(
             initialName = preset.name,
             confirmLabel = "保存",
             showCopySwitch = false,
-            originRect = cardActionOrigin,
             onDismiss = { renameTargetPreset = null },
             onConfirm = { newName, _ ->
                 callbacks.onRenamePreset(preset.id, newName)
@@ -657,7 +617,6 @@ fun PresetsTab(
         QuickTriggerConfigDialog(
             preset = preset,
             initialConfig = initialCfg,
-            originRect = cardActionOrigin,
             onDismiss = { quickTriggerConfigPreset = null },
             onConfirm = { config ->
                 ClickConfigStore.saveQuickTriggerConfig(context, config)
@@ -672,7 +631,6 @@ fun PresetsTab(
             title = "批量导入 JSON",
             hintText = "粘贴导出的多方案 JSON 包或单方案 JSON 文本：",
             confirmLabel = "批量导入",
-            originRect = headerMenuOrigin,
             onDismiss = { showBatchImportDialog = false },
             onImport = { json ->
                 callbacks.onBatchImportPresetsJson(json)
@@ -684,7 +642,6 @@ fun PresetsTab(
         PresetTreeFreezeDialog(
             presets = state.presets,
             activePresetId = state.activePresetId,
-            originRect = headerMenuOrigin,
             onDismiss = { showTreeFreezeDialog = false },
             onConfirm = { frozenIds ->
                 callbacks.onApplyPresetFreezeStates(frozenIds)
@@ -696,21 +653,9 @@ fun PresetsTab(
         BatchDeletePresetsDialog(
             presets = state.presets,
             activePresetId = state.activePresetId,
-            originRect = headerMenuOrigin,
             onDismiss = { showBatchDeleteDialog = false },
             onConfirm = { selectedIds ->
                 callbacks.onBatchDeletePresets(selectedIds)
-            }
-        )
-    }
-
-    if (showBatchCreateDialog) {
-        BatchCreateEmptyPresetsDialog(
-            nextNumber = ClickConfigStore.nextMainPresetNumber(state.presets),
-            originRect = headerMenuOrigin,
-            onDismiss = { showBatchCreateDialog = false },
-            onConfirm = { count, mode ->
-                callbacks.onBatchCreateEmptyPresets(count, mode)
             }
         )
     }
@@ -792,13 +737,12 @@ private fun PresetDetailCard(
     callbacks: MainScreenCallbacks,
     seamlessOutgoingStepIds: Set<Int>,
     onShowNewTargetDialog: (Rect?) -> Unit,
-    onShowLoopCountDialog: (Rect?) -> Unit,
+    onShowLoopCountDialog: () -> Unit,
     onEditTarget: (ClickTarget, Rect?) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val cs = MaterialTheme.colorScheme
     var addBtnRect by remember { mutableStateOf<Rect?>(null) }
-    var loopChipRect by remember { mutableStateOf<Rect?>(null) }
     val rawSummary = remember(activePreset.isRawMacro, activePreset.rawMacroJson) {
         if (activePreset.isRawMacro) RawMacroCodec.summarize(activePreset.rawMacroJson) else null
     }
@@ -891,14 +835,13 @@ private fun PresetDetailCard(
                         val isCustomLoop = activePreset.presetLoopCount !in listOf(0, 1, 3, 5)
                         FilterChip(
                             selected = isCustomLoop,
-                            onClick = { onShowLoopCountDialog(loopChipRect) },
+                            onClick = onShowLoopCountDialog,
                             label = {
                                 Text(
                                     text = if (isCustomLoop) "${activePreset.presetLoopCount}遍" else "自定义",
                                     maxLines = 1
                                 )
-                            },
-                            modifier = Modifier.captureOriginRect { loopChipRect = it }
+                            }
                         )
                     }
                 }
@@ -984,8 +927,8 @@ private fun PresetVerticalCarouselCard(
     screenWidthPx: Int,
     screenHeightPx: Int,
     onSelect: () -> Unit,
-    onToggleQuickTrigger: (Rect?) -> Unit,
-    onRename: (Rect?) -> Unit,
+    onToggleQuickTrigger: () -> Unit,
+    onRename: () -> Unit,
     onExportJson: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -1097,8 +1040,8 @@ private fun PresetStaticCard(
     screenWidthPx: Int,
     screenHeightPx: Int,
     onSelect: () -> Unit,
-    onToggleQuickTrigger: (Rect?) -> Unit,
-    onRename: (Rect?) -> Unit,
+    onToggleQuickTrigger: () -> Unit,
+    onRename: () -> Unit,
     onExportJson: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
@@ -1153,8 +1096,8 @@ private fun CarouselItemScope.PresetCarouselCard(
     screenWidthPx: Int,
     screenHeightPx: Int,
     onSelect: () -> Unit,
-    onToggleQuickTrigger: (Rect?) -> Unit,
-    onRename: (Rect?) -> Unit,
+    onToggleQuickTrigger: () -> Unit,
+    onRename: () -> Unit,
     onExportJson: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -1224,15 +1167,14 @@ private fun androidx.compose.foundation.layout.BoxScope.PresetCardOverlayContent
     screenWidthPx: Int,
     screenHeightPx: Int,
     fadeModifier: Modifier,
-    onToggleQuickTrigger: (Rect?) -> Unit,
-    onRename: (Rect?) -> Unit,
+    onToggleQuickTrigger: () -> Unit,
+    onRename: () -> Unit,
     onExportJson: () -> Unit,
     onDelete: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
     val density = LocalDensity.current
     var cardMenuExpanded by remember { mutableStateOf(false) }
-    var menuPillRect by remember { mutableStateOf<Rect?>(null) }
 
     val isDarkSurface = cs.surface.luminance() < 0.5f
     val softBadgeBg = if (isDarkSurface) {
@@ -1265,7 +1207,6 @@ private fun androidx.compose.foundation.layout.BoxScope.PresetCardOverlayContent
             modifier = Modifier
                 .width(24.dp)
                 .height(30.dp)
-                .captureOriginRect { menuPillRect = it }
                 .clip(CircleShape)
                 .clickable { cardMenuExpanded = true }
         ) {
@@ -1291,14 +1232,14 @@ private fun androidx.compose.foundation.layout.BoxScope.PresetCardOverlayContent
                 },
                 onClick = {
                     cardMenuExpanded = false
-                    onToggleQuickTrigger(menuPillRect)
+                    onToggleQuickTrigger()
                 }
             )
             DropdownMenuItem(
                 text = { Text("重命名") },
                 onClick = {
                     cardMenuExpanded = false
-                    onRename(menuPillRect)
+                    onRename()
                 }
             )
             DropdownMenuItem(
@@ -1709,8 +1650,7 @@ private fun QuickTriggerConfigDialog(
     preset: ClickPreset,
     initialConfig: PresetQuickTriggerConfig,
     onDismiss: () -> Unit,
-    onConfirm: (PresetQuickTriggerConfig) -> Unit,
-    originRect: Rect? = null
+    onConfirm: (PresetQuickTriggerConfig) -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
@@ -1718,11 +1658,8 @@ private fun QuickTriggerConfigDialog(
     var sizeDp by remember(preset.id) { mutableIntStateOf(initialConfig.sizeDp) }
     var shapeMode by remember(preset.id) { mutableIntStateOf(initialConfig.shapeMode) }
 
-    PredictiveOriginDialog(
-        visible = true,
+    AlertDialog(
         onDismissRequest = onDismiss,
-        originRect = originRect,
-        cornerRadius = 28.dp,
         title = {
             Text(
                 text = "悬浮触发键 · ${preset.name}",
@@ -1799,7 +1736,6 @@ private fun QuickTriggerConfigDialog(
             }
         },
         confirmButton = {
-            val dismiss = LocalPopupDismiss.current ?: onDismiss
             Button(
                 onClick = {
                     onConfirm(
@@ -1811,7 +1747,7 @@ private fun QuickTriggerConfigDialog(
                             normY = initialConfig.normY
                         )
                     )
-                    dismiss()
+                    onDismiss()
                 },
                 shape = CircleShape
             ) {
@@ -1819,8 +1755,7 @@ private fun QuickTriggerConfigDialog(
             }
         },
         dismissButton = {
-            val dismiss = LocalPopupDismiss.current ?: onDismiss
-            TextButton(onClick = dismiss) {
+            TextButton(onClick = onDismiss) {
                 Text("取消")
             }
         }
@@ -1841,14 +1776,10 @@ private fun PresetAddSpeedDial(
     onToggle: () -> Unit,
     onRecord: () -> Unit,
     onRawMacroRecord: () -> Unit,
-    onManual: (Rect?) -> Unit,
-    onScript: (Rect?) -> Unit,
+    onManual: () -> Unit,
+    onScript: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var fabBtnRect by remember { mutableStateOf<Rect?>(null) }
-    var manualItemRect by remember { mutableStateOf<Rect?>(null) }
-    var scriptItemRect by remember { mutableStateOf<Rect?>(null) }
-
     ExpressiveFloatingActionButtonMenu(
         expanded = expanded,
         horizontalAlignment = Alignment.End,
@@ -1860,8 +1791,7 @@ private fun PresetAddSpeedDial(
                 initialSize = 58.dp,
                 finalSize = 48.dp,
                 initialCornerRadius = 18.dp,
-                finalCornerRadius = 24.dp,
-                modifier = Modifier.captureOriginRect { fabBtnRect = it }
+                finalCornerRadius = 24.dp
             ) { progress, iconColor ->
                 val p = progress()
                 val iconSize = dpLerp(26.dp, 22.dp, p.coerceIn(0f, 1f))
@@ -1877,8 +1807,7 @@ private fun PresetAddSpeedDial(
         }
     ) {
         ExpressiveFabMenuItem(
-            onClick = { onScript(scriptItemRect ?: fabBtnRect) },
-            modifier = Modifier.captureOriginRect { scriptItemRect = it },
+            onClick = onScript,
             icon = {
                 Icon(
                     painter = painterResource(R.drawable.ic_terminal),
@@ -1889,8 +1818,7 @@ private fun PresetAddSpeedDial(
             text = { Text("脚本", maxLines = 1) }
         )
         ExpressiveFabMenuItem(
-            onClick = { onManual(manualItemRect ?: fabBtnRect) },
-            modifier = Modifier.captureOriginRect { manualItemRect = it },
+            onClick = onManual,
             icon = {
                 Icon(
                     imageVector = Icons.Rounded.Edit,

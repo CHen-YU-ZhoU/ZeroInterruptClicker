@@ -5,6 +5,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -36,6 +37,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -117,6 +119,7 @@ fun LogsTab(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
+        CompositionLocalProvider(LocalOverscrollFactory provides null) {
         Column(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -252,8 +255,9 @@ fun LogsTab(
                     state = listState,
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
-                    contentPadding = PaddingValues(bottom = 18.dp),
+                        .fillMaxWidth()
+                        .padding(bottom = 20.dp),
+                    contentPadding = PaddingValues(0.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     val lastIdx = filteredLogs.lastIndex
@@ -278,6 +282,7 @@ fun LogsTab(
                     }
                 }
             }
+        }
         }
 
         StickyBlurredPageHeader(

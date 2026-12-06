@@ -40,7 +40,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowRight
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -480,8 +482,7 @@ private fun SlotLegendDot(label: String, color: Color) {
 fun SetupWizardBottomSheet(
     state: MainUiState,
     callbacks: MainScreenCallbacks,
-    onDismiss: () -> Unit,
-    @Suppress("UNUSED_PARAMETER") originRect: Rect? = null
+    onDismiss: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1017,16 +1018,13 @@ fun PresetNameDialog(
     confirmLabel: String,
     showCopySwitch: Boolean,
     onDismiss: () -> Unit,
-    onConfirm: (name: String, copyCurrent: Boolean) -> Unit,
-    originRect: Rect? = null
+    onConfirm: (name: String, copyCurrent: Boolean) -> Unit
 ) {
     var name by remember { mutableStateOf(initialName) }
     var copyCurrent by remember { mutableStateOf(false) }
 
-    PredictiveOriginDialog(
-        visible = true,
+    AlertDialog(
         onDismissRequest = onDismiss,
-        originRect = originRect,
         title = { Text(title, fontWeight = FontWeight.SemiBold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1054,18 +1052,16 @@ fun PresetNameDialog(
             }
         },
         confirmButton = {
-            val dismiss = LocalPopupDismiss.current ?: onDismiss
             Button(
                 onClick = {
                     onConfirm(name.trim().ifEmpty { initialName }, copyCurrent)
-                    dismiss()
+                    onDismiss()
                 },
                 enabled = name.isNotBlank()
             ) { Text(confirmLabel) }
         },
         dismissButton = {
-            val dismiss = LocalPopupDismiss.current ?: onDismiss
-            TextButton(onClick = dismiss) { Text("取消") }
+            TextButton(onClick = onDismiss) { Text("取消") }
         }
     )
 }
@@ -1077,15 +1073,12 @@ fun ImportJsonDialog(
     hintText: String = "粘贴导出的批量方案 JSON 或单方案 JSON：",
     confirmLabel: String = "导入",
     onDismiss: () -> Unit,
-    onImport: (String) -> Unit,
-    originRect: Rect? = null
+    onImport: (String) -> Unit
 ) {
     var jsonText by remember { mutableStateOf(initialText) }
 
-    PredictiveOriginDialog(
-        visible = true,
+    AlertDialog(
         onDismissRequest = onDismiss,
-        originRect = originRect,
         title = { Text(title, fontWeight = FontWeight.SemiBold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1105,18 +1098,16 @@ fun ImportJsonDialog(
             }
         },
         confirmButton = {
-            val dismiss = LocalPopupDismiss.current ?: onDismiss
             Button(
                 onClick = {
                     onImport(jsonText)
-                    dismiss()
+                    onDismiss()
                 },
                 enabled = jsonText.isNotBlank()
             ) { Text(confirmLabel) }
         },
         dismissButton = {
-            val dismiss = LocalPopupDismiss.current ?: onDismiss
-            TextButton(onClick = dismiss) { Text("取消") }
+            TextButton(onClick = onDismiss) { Text("取消") }
         }
     )
 }
@@ -1125,15 +1116,12 @@ fun ImportJsonDialog(
 fun ScriptImportDialog(
     initialText: String,
     onDismiss: () -> Unit,
-    onImport: (String) -> Unit,
-    originRect: Rect? = null
+    onImport: (String) -> Unit
 ) {
     var scriptText by remember { mutableStateOf(initialText) }
 
-    PredictiveOriginDialog(
-        visible = true,
+    AlertDialog(
         onDismissRequest = onDismiss,
-        originRect = originRect,
         title = { Text("脚本新建方案", fontWeight = FontWeight.SemiBold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1161,18 +1149,16 @@ fun ScriptImportDialog(
             }
         },
         confirmButton = {
-            val dismiss = LocalPopupDismiss.current ?: onDismiss
             Button(
                 onClick = {
                     onImport(scriptText)
-                    dismiss()
+                    onDismiss()
                 },
                 enabled = scriptText.isNotBlank()
             ) { Text("解析并创建") }
         },
         dismissButton = {
-            val dismiss = LocalPopupDismiss.current ?: onDismiss
-            TextButton(onClick = dismiss) { Text("取消") }
+            TextButton(onClick = onDismiss) { Text("取消") }
         }
     )
 }
@@ -1238,8 +1224,7 @@ fun BatchDeletePresetsDialog(
     presets: List<ClickPreset>,
     activePresetId: String,
     onDismiss: () -> Unit,
-    onConfirm: (Set<String>) -> Unit,
-    originRect: Rect? = null
+    onConfirm: (Set<String>) -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
     val treeNodes = remember(presets) { buildPresetTree(presets) }
@@ -1251,10 +1236,8 @@ fun BatchDeletePresetsDialog(
     }
     val canConfirm = selectedIds.isNotEmpty() && selectedIds.size <= maxDeletable
 
-    PredictiveOriginDialog(
-        visible = true,
+    AlertDialog(
         onDismissRequest = onDismiss,
-        originRect = originRect,
         title = { Text("批量删除方案", fontWeight = FontWeight.SemiBold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1416,11 +1399,10 @@ fun BatchDeletePresetsDialog(
             }
         },
         confirmButton = {
-            val dismiss = LocalPopupDismiss.current ?: onDismiss
             Button(
                 onClick = {
                     onConfirm(selectedIds)
-                    dismiss()
+                    onDismiss()
                 },
                 enabled = canConfirm,
                 colors = ButtonDefaults.buttonColors(
@@ -1432,82 +1414,7 @@ fun BatchDeletePresetsDialog(
             }
         },
         dismissButton = {
-            val dismiss = LocalPopupDismiss.current ?: onDismiss
-            TextButton(onClick = dismiss) { Text("取消") }
-        }
-    )
-}
-
-@Composable
-fun BatchCreateEmptyPresetsDialog(
-    nextNumber: Int,
-    onDismiss: () -> Unit,
-    onConfirm: (count: Int, mode: ExecutionMode) -> Unit,
-    originRect: Rect? = null
-) {
-    var countText by remember { mutableStateOf("3") }
-    var execMode by remember { mutableStateOf(ExecutionMode.CONCURRENT) }
-    val parsedCount = (countText.toIntOrNull() ?: 0).coerceIn(0, 50)
-
-    PredictiveOriginDialog(
-        visible = true,
-        onDismissRequest = onDismiss,
-        originRect = originRect,
-        title = { Text("批量添加空方案", fontWeight = FontWeight.SemiBold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(2, 3, 5, 10).forEach { qty ->
-                        FilterChip(
-                            selected = parsedCount == qty,
-                            onClick = { countText = qty.toString() },
-                            label = { Text("${qty}个") }
-                        )
-                    }
-                }
-                OutlinedTextField(
-                    value = countText,
-                    onValueChange = { raw -> countText = raw.filter { it.isDigit() }.take(2) },
-                    label = { Text("新增数量 (1~50)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                ExpressiveConnectedGroup(
-                    options = listOf(
-                        ExpressiveOption(ExecutionMode.CONCURRENT, "并发"),
-                        ExpressiveOption(ExecutionMode.SEQUENTIAL, "顺序")
-                    ),
-                    selectedValue = execMode,
-                    onSelect = { execMode = it },
-                    height = 40.dp
-                )
-                if (parsedCount in 1..50) {
-                    val startNum = nextNumber
-                    val endNum = nextNumber + parsedCount - 1
-                    Text(
-                        text = if (parsedCount == 1) "将新增：方案 $startNum" else "将新增：方案 $startNum ~ 方案 $endNum",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            val dismiss = LocalPopupDismiss.current ?: onDismiss
-            Button(
-                onClick = {
-                    onConfirm(parsedCount.coerceIn(1, 50), execMode)
-                    dismiss()
-                },
-                enabled = parsedCount in 1..50
-            ) {
-                Text("创建${if (parsedCount > 0) " ($parsedCount)" else ""}")
-            }
-        },
-        dismissButton = {
-            val dismiss = LocalPopupDismiss.current ?: onDismiss
-            TextButton(onClick = dismiss) { Text("取消") }
+            TextButton(onClick = onDismiss) { Text("取消") }
         }
     )
 }
@@ -1517,8 +1424,7 @@ fun PresetTreeFreezeDialog(
     presets: List<ClickPreset>,
     activePresetId: String,
     onDismiss: () -> Unit,
-    onConfirm: (Set<String>) -> Unit,
-    originRect: Rect? = null
+    onConfirm: (Set<String>) -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
     val treeNodes = remember(presets) { buildPresetTree(presets) }
@@ -1535,10 +1441,8 @@ fun PresetTreeFreezeDialog(
         expandedRoots = if (rootId in expandedRoots) expandedRoots - rootId else expandedRoots + rootId
     }
 
-    PredictiveOriginDialog(
-        visible = true,
+    AlertDialog(
         onDismissRequest = onDismiss,
-        originRect = originRect,
         title = { Text("冻结与解冻", fontWeight = FontWeight.SemiBold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1705,19 +1609,17 @@ fun PresetTreeFreezeDialog(
             }
         },
         confirmButton = {
-            val dismiss = LocalPopupDismiss.current ?: onDismiss
             Button(
                 onClick = {
                     onConfirm(frozenIds)
-                    dismiss()
+                    onDismiss()
                 }
             ) {
                 Text("保存")
             }
         },
         dismissButton = {
-            val dismiss = LocalPopupDismiss.current ?: onDismiss
-            TextButton(onClick = dismiss) { Text("取消") }
+            TextButton(onClick = onDismiss) { Text("取消") }
         }
     )
 }

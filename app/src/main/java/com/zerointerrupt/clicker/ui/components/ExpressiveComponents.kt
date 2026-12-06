@@ -130,10 +130,11 @@ fun <T> ExpressiveConnectedGroup(
                 label = "connPress_$index"
             )
 
+            val maxCorner = height / 2
             val innerTarget = when {
-                isSelected -> 24.dp
-                isPressed -> 14.dp
-                else -> 8.dp
+                isSelected -> maxCorner
+                isPressed -> (maxCorner * 0.65f).coerceAtMost(14.dp)
+                else -> 8.dp.coerceAtMost(maxCorner)
             }
             val innerCorner by animateDpAsState(
                 targetValue = innerTarget,
@@ -143,12 +144,13 @@ fun <T> ExpressiveConnectedGroup(
                 ),
                 label = "connCorner_$index"
             )
+            val clampedInner = innerCorner.coerceIn(0.dp, maxCorner)
 
             val shape = RoundedCornerShape(
-                topStart = if (isFirst || isSelected) 24.dp else innerCorner,
-                bottomStart = if (isFirst || isSelected) 24.dp else innerCorner,
-                topEnd = if (isLast || isSelected) 24.dp else innerCorner,
-                bottomEnd = if (isLast || isSelected) 24.dp else innerCorner
+                topStart = if (isFirst || isSelected) maxCorner else clampedInner,
+                bottomStart = if (isFirst || isSelected) maxCorner else clampedInner,
+                topEnd = if (isLast || isSelected) maxCorner else clampedInner,
+                bottomEnd = if (isLast || isSelected) maxCorner else clampedInner
             )
 
             val bgColor by animateColorAsState(
@@ -163,6 +165,7 @@ fun <T> ExpressiveConnectedGroup(
                 label = "connFg_$index"
             )
 
+            val compactLayout = options.size >= 5
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -177,8 +180,9 @@ fun <T> ExpressiveConnectedGroup(
                     .graphicsLayer {
                         scaleX = pressScale
                         scaleY = pressScale
+                        this.shape = shape
+                        clip = true
                     }
-                    .clip(shape)
                     .background(bgColor)
                     .clickable(
                         interactionSource = interactionSource,
@@ -187,7 +191,7 @@ fun <T> ExpressiveConnectedGroup(
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onSelect(option.value)
                     }
-                    .padding(horizontal = 6.dp),
+                    .padding(horizontal = if (compactLayout) 3.dp else 6.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Row(
@@ -206,7 +210,7 @@ fun <T> ExpressiveConnectedGroup(
                     Text(
                         text = option.label,
                         color = fgColor,
-                        fontSize = 12.5.sp,
+                        fontSize = if (compactLayout) 11.5.sp else 12.5.sp,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1,
                         softWrap = false,

@@ -205,11 +205,30 @@ object AppLogStore {
         }
     }
 
-    fun deleteEntry(id: Long) {
+    fun deleteEntry(id: Long): Pair<AppLogEntry, Int>? {
+        val removedPair: Pair<AppLogEntry, Int>
         val snapshot: List<AppLogEntry>
         synchronized(lock) {
-            val removed = entriesBuffer.removeAll { it.id == id }
-            if (!removed) return
+            val idx = entriesBuffer.indexOfFirst { it.id == id }
+            if (idx < 0) return null
+            val removed = entriesBuffer.removeAt(idx)
+            removedPair = removed to idx
+            snapshot = entriesBuffer.toList().asReversed()
+        }
+        _entries.value = snapshot
+        rewriteDiskAsync()
+        return removedPair
+    }
+
+    fun restoreEntry(entry: AppLogEntry, indexInBuffer: Int) {
+        val snapshot: List<AppLogEntry>
+        synchronized(lock) {
+            if (entriesBuffer.any { it.id == entry.id }) return
+            val targetIdx = indexInBuffer.coerceIn(0, entriesBuffer.size)
+            entriesBuffer.add(targetIdx, entry)
+            while (entriesBuffer.size > MAX_ENTRIES) {
+                entriesBuffer.removeFirst()
+            }
             snapshot = entriesBuffer.toList().asReversed()
         }
         _entries.value = snapshot

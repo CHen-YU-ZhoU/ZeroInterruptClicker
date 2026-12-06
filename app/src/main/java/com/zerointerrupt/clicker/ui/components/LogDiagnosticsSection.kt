@@ -31,15 +31,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -89,9 +83,6 @@ fun LogDiagnosticsSection(
     modifier: Modifier = Modifier
 ) {
     val cs = MaterialTheme.colorScheme
-    val haptic = LocalHapticFeedback.current
-    var levelMenuExpanded by remember { mutableStateOf(false) }
-
     val currentLevel = remember(state.logLevel) { AppLogLevel.fromCode(state.logLevel) }
     val crashCount = remember(state.logEntries) {
         state.logEntries.count { it.level == AppLogLevel.CRASH }
@@ -128,124 +119,37 @@ fun LogDiagnosticsSection(
                 }
             }
 
-            // Level selector row — ripple tightly clipped to the pill button only
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Text(
-                        text = "日志等级",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Text(
-                        text = "仅记录不低于该等级的事件（崩溃始终自动落盘）",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant
-                    )
-                }
-                Box {
-                    Surface(
-                        shape = CircleShape,
-                        color = cs.surfaceContainerHigh,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable { levelMenuExpanded = true }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = currentLevel.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = cs.primary
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = "选择日志等级",
-                                tint = cs.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-
-                    DropdownMenu(
-                        expanded = levelMenuExpanded,
-                        onDismissRequest = { levelMenuExpanded = false },
-                        shape = RoundedCornerShape(16.dp),
-                        containerColor = cs.surfaceContainerHigh
-                    ) {
-                        AppLogLevel.selectableLevels.forEach { level ->
-                            val isSel = level == currentLevel
-                            DropdownMenuItem(
-                                text = {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = level.label,
-                                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
-                                            color = if (isSel) cs.primary else cs.onSurface
-                                        )
-                                        if (isSel) {
-                                            Spacer(Modifier.width(12.dp))
-                                            Icon(
-                                                imageVector = Icons.Rounded.Check,
-                                                contentDescription = null,
-                                                tint = cs.primary,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    }
-                                },
-                                onClick = {
-                                    levelMenuExpanded = false
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    callbacks.onLogLevelChange(level.code)
-                                }
-                            )
-                        }
-                    }
-                }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "日志等级",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                ExpressiveConnectedGroup(
+                    options = AppLogLevel.selectableLevels.map { level ->
+                        ExpressiveOption(level.code, level.label)
+                    },
+                    selectedValue = currentLevel.code,
+                    onSelect = callbacks.onLogLevelChange,
+                    height = 40.dp
+                )
             }
 
             HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.35f))
 
-            // Capture toggle (default OFF; enabling adds the Logs tab to the navigation bar)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(
+                Text(
+                    text = "日志捕获",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
                     modifier = Modifier
                         .weight(1f)
-                        .padding(end = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Text(
-                        text = "日志捕获",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Text(
-                        text = "关闭后将隐藏导航栏「日志」入口；开启后在导航栏显示日志页",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant
-                    )
-                }
+                        .padding(end = 12.dp)
+                )
                 CheckSwitch(
                     checked = state.logCaptureEnabled,
                     onCheckedChange = callbacks.onLogCaptureEnabledChange

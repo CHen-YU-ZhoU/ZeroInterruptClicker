@@ -32,7 +32,7 @@ import kotlin.math.roundToInt
  * 1. Compact initial state (isToolsExpanded = false):
  *    [ Top edge-dock (< / >) ] -> [ Play / Stop ] -> [ Switch Preset (1..N) ] -> [ Expand tools (v, rotated 90 deg) ]
  * 2. Tools expanded state (isToolsExpanded = true):
- *    Unfolds +, -, Lock, Record, Close above the symmetric collapse tools chevron (^).
+ *    Unfolds +, -, Lock, Close above the symmetric collapse tools chevron (^).
  * 3. Edge-docked collapsed state (isCollapsed = true):
  *    Ultra-slim 20dp x 80dp edge-docked tab with live TouchMux LED + inward chevron.
  *
@@ -52,7 +52,6 @@ class ControlBarView(
         fun onAddTarget()
         fun onRemoveTarget()
         fun onToggleLockEdit()
-        fun onStartMacroRecord()
         fun onCloseOverlay()
         fun onCollapseRequested()
         fun onExpandRequested()
@@ -75,8 +74,8 @@ class ControlBarView(
 
     // Top cap + Play + Switch + Bottom cap + 3 gaps + outer vertical padding
     private val compactBarHeightPx = padPx * 2 + capHeightPx * 2 + btnSizePx * 2 + gapPx * 3
-    // Unfolded height includes 5 secondary tool buttons (+, -, lock, record, close) each + gapPx
-    private val fullBarHeightPx = compactBarHeightPx + (btnSizePx + gapPx) * 5
+    // Unfolded height includes 4 secondary tool buttons (+, -, lock, close) each + gapPx
+    private val fullBarHeightPx = compactBarHeightPx + (btnSizePx + gapPx) * 4
 
     private val collapsedWidthPx = (20f * density).roundToInt()
     private val collapsedHeightPx = (80f * density).roundToInt()
@@ -104,8 +103,6 @@ class ControlBarView(
     private val removeBg = ovalGradient()
     private val lockBtn: ImageView
     private val lockBg = ovalGradient()
-    private val recordBtn: ImageView
-    private val recordBg = ovalGradient()
     private val closeBtn: ImageView
     private val closeBg = ovalGradient()
     private val footerExpandView: ExpandToolsFooterView
@@ -166,10 +163,9 @@ class ControlBarView(
         addBtn = createActionButton(R.drawable.ic_add, addBg) { listener.onAddTarget() }
         removeBtn = createActionButton(R.drawable.ic_remove, removeBg) { listener.onRemoveTarget() }
         lockBtn = createActionButton(R.drawable.ic_lock_open, lockBg) { listener.onToggleLockEdit() }
-        recordBtn = createActionButton(R.drawable.ic_record, recordBg) { listener.onStartMacroRecord() }
         closeBtn = createActionButton(R.drawable.ic_close, closeBg) { listener.onCloseOverlay() }
 
-        listOf(addBtn, removeBtn, lockBtn, recordBtn, closeBtn).forEach { btn ->
+        listOf(addBtn, removeBtn, lockBtn, closeBtn).forEach { btn ->
             secondaryToolsContainer.addView(
                 btn,
                 LinearLayout.LayoutParams(btnSizePx, btnSizePx).apply {
@@ -346,7 +342,7 @@ class ControlBarView(
         }
 
         val rippleTint = ColorStateList.valueOf(newColors.ripple)
-        listOf(playStopBtn, switchPresetBtn, addBtn, removeBtn, lockBtn, recordBtn, closeBtn).forEach { btn ->
+        listOf(playStopBtn, switchPresetBtn, addBtn, removeBtn, lockBtn, closeBtn).forEach { btn ->
             (btn.background as? RippleDrawable)?.setColor(rippleTint)
         }
 
@@ -569,9 +565,6 @@ class ControlBarView(
             lockBtn.setColorFilter(colors.primary)
             lockBg.setColor(neutralBg)
         }
-
-        recordBg.setColor(ColorUtils.setAlphaComponent(colors.tertiaryContainer, 220))
-        recordBtn.setColorFilter(colors.onTertiaryContainer)
 
         closeBg.setColor(ColorUtils.setAlphaComponent(colors.errorContainer, 110))
         closeBtn.setColorFilter(colors.error)

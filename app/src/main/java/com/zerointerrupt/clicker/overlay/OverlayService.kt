@@ -510,7 +510,7 @@ class OverlayService : Service(), ControlBarView.Listener {
         clickingCompletedJob?.cancel()
         hybridTouchPointsJob?.cancel()
         val settings = ClickConfigStore.loadSettings(this)
-        val keepEngineAliveForRpc = settings.proModeEnabled && settings.rpcBridgeEnabled
+        val keepEngineAliveForRpc = settings.rpcBridgeEnabled
         stopClickingInternal()
         dismissTunePanel()
         removeAllAnchorWindows()
@@ -2466,10 +2466,6 @@ class OverlayService : Service(), ControlBarView.Listener {
                 stopSelf()
             }
         }
-    }
-
-    override fun onStartMacroRecord() {
-        enterRecordingMode(rawMacroMode = false)
     }
 
     override fun onCloseOverlay() {

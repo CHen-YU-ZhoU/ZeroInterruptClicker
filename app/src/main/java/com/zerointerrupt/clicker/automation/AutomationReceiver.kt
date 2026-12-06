@@ -29,7 +29,7 @@ class AutomationReceiver : BroadcastReceiver() {
         if (intent?.action != ACTION_RPC) return
 
         val settings = ClickConfigStore.loadSettings(ctx)
-        if (!settings.proModeEnabled || !settings.rpcBridgeEnabled) {
+        if (!settings.rpcBridgeEnabled) {
             Log.w(TAG, "Ignored RPC broadcast: bridge disabled.")
             return
         }

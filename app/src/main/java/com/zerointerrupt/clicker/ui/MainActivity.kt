@@ -33,6 +33,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
@@ -68,9 +69,7 @@ import com.zerointerrupt.clicker.overlay.OverlayService
 import com.zerointerrupt.clicker.overlay.OverlayStateHub
 import com.zerointerrupt.clicker.shizuku.ShizukuConnectionState
 import com.zerointerrupt.clicker.shizuku.ShizukuController
-import com.zerointerrupt.clicker.ui.components.LocalPopupDismiss
 import com.zerointerrupt.clicker.ui.components.PopupOverlayContainer
-import com.zerointerrupt.clicker.ui.components.PredictiveOriginDialog
 import com.zerointerrupt.clicker.ui.theme.ZeroInterruptTheme
 import com.zerointerrupt.clicker.update.GitHubReleaseInfo
 import com.zerointerrupt.clicker.update.GitHubUpdateChecker
@@ -190,9 +189,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            LaunchedEffect(currentActiveTab, uiModel.proModeEnabled, connectionState) {
-                while (uiModel.proModeEnabled &&
-                    currentActiveTab == MainTab.LAB &&
+            LaunchedEffect(currentActiveTab, connectionState) {
+                while (currentActiveTab == MainTab.LAB &&
                     connectionState == ShizukuConnectionState.CONNECTED
                 ) {
                     ShizukuController.refreshSlotStates()
@@ -265,10 +263,8 @@ class MainActivity : ComponentActivity() {
 
                     pendingUpdateRelease?.let { release ->
                         val cs = MaterialTheme.colorScheme
-                        PredictiveOriginDialog(
-                            visible = true,
+                        AlertDialog(
                             onDismissRequest = { pendingUpdateRelease = null },
-                            cornerRadius = 28.dp,
                             title = {
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(
@@ -317,11 +313,10 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                             confirmButton = {
-                                val dismiss = LocalPopupDismiss.current ?: { pendingUpdateRelease = null }
                                 Button(
                                     onClick = {
                                         val targetUrl = release.apkDownloadUrl ?: release.htmlUrl
-                                        dismiss()
+                                        pendingUpdateRelease = null
                                         openExternalUrl(scope, targetUrl)
                                     },
                                     shape = CircleShape
@@ -333,17 +328,16 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                             dismissButton = {
-                                val dismiss = LocalPopupDismiss.current ?: { pendingUpdateRelease = null }
                                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     TextButton(
                                         onClick = {
                                             GitHubUpdateChecker.setIgnoredTag(this@MainActivity, release.tagName)
-                                            dismiss()
+                                            pendingUpdateRelease = null
                                         }
                                     ) {
                                         Text("忽略此版")
                                     }
-                                    TextButton(onClick = dismiss) {
+                                    TextButton(onClick = { pendingUpdateRelease = null }) {
                                         Text("稍后")
                                     }
                                 }
@@ -980,14 +974,6 @@ class MainActivity : ComponentActivity() {
                     showMessage(scope, "已更新方案冻结状态（共冻结 ${frozenIds.size} 个，悬浮窗切换时跳过）")
                 }
             },
-            onBatchCreateEmptyPresets = { count, mode ->
-                val created = ClickConfigStore.createEmptyPresetsBatch(this, count, mode)
-                if (created.isNotEmpty()) {
-                    notifyOverlayRefresh()
-                    syncFromStorageAndSystem()
-                    showMessage(scope, "已批量添加 ${created.size} 个空方案")
-                }
-            },
             onSavePresetTarget = { targetId, x, y, intervalMs, pressMs, jitter, enabled, actionType, endX, endY, swipeDur, repeatCount, refPresetId, subDurationMs, triggerTargetZone ->
                 val metrics = ShizukuController.getDisplayScreenMetrics(this)
                 val settings = ClickConfigStore.loadSettings(this)
@@ -1204,19 +1190,6 @@ class MainActivity : ComponentActivity() {
             onRequestAddQuickTile = {
                 requestAddQuickSettingsTile(scope)
             },
-            onProModeChange = { enabled ->
-                saveCurrentSettings(
-                    mutate = {
-                        if (enabled) it.copy(proModeEnabled = true)
-                        else it.copy(proModeEnabled = false, rpcBridgeEnabled = false)
-                    },
-                    notifyOverlay = false,
-                    syncRpc = true
-                )
-                if (enabled) {
-                    showMessage(scope, "已开启专业模式")
-                }
-            },
             onPreferredBackendChange = { backend ->
                 saveCurrentSettings({ it.copy(preferredBackend = backend) }, notifyOverlay = false)
                 scope.launch(Dispatchers.IO) {
@@ -1287,7 +1260,20 @@ class MainActivity : ComponentActivity() {
                 showMessage(scope, "已采集当前环境与崩溃诊断快照")
             },
             onDeleteLogEntry = { id ->
-                AppLogStore.deleteEntry(id)
+                val removed = AppLogStore.deleteEntry(id)
+                if (removed != null && ::snackbarHostState.isInitialized) {
+                    scope.launch {
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                        val res = snackbarHostState.showSnackbar(
+                            message = "已删除一条日志",
+                            actionLabel = "撤销",
+                            duration = SnackbarDuration.Short
+                        )
+                        if (res == SnackbarResult.ActionPerformed) {
+                            AppLogStore.restoreEntry(removed.first, removed.second)
+                        }
+                    }
+                }
             },
             onClearAllLogs = {
                 AppLogStore.clearAll()

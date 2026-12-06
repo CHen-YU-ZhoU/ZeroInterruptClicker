@@ -125,7 +125,6 @@ data class MainScreenCallbacks(
     val onBatchImportPresetsJson: (String) -> Unit,
     val onApplyPresetFreezeStates: (Set<String>) -> Unit,
     val onBatchDeletePresets: (Set<String>) -> Unit,
-    val onBatchCreateEmptyPresets: (Int, ExecutionMode) -> Unit,
     val onSavePresetTarget: (
         existingId: Int?,
         x: Float,
@@ -158,7 +157,6 @@ data class MainScreenCallbacks(
     val onTargetLongPressTriggerChange: (Boolean) -> Unit,
     val onTargetTapTriggerChange: (Boolean) -> Unit,
     val onRequestAddQuickTile: () -> Unit,
-    val onProModeChange: (Boolean) -> Unit,
     val onPreferredBackendChange: (Int) -> Unit,
     val onRpcBridgeEnabledChange: (Boolean) -> Unit,
     val onResetRpcToken: () -> Unit,

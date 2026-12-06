@@ -1,5 +1,6 @@
 package com.zerointerrupt.clicker.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -9,6 +10,12 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -54,14 +61,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import com.zerointerrupt.clicker.ui.components.AnimatedTabIcon
 import com.zerointerrupt.clicker.ui.components.SetupWizardBottomSheet
 import com.zerointerrupt.clicker.ui.tabs.HomeTab
@@ -83,16 +92,11 @@ fun MainScreen(
 ) {
     var currentTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
     var showWizardSheet by rememberSaveable { mutableStateOf(false) }
-    var wizardOriginRect by remember { mutableStateOf<Rect?>(null) }
     val cs = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
 
-    val visibleTabs = remember(state.logCaptureEnabled) {
-        if (state.logCaptureEnabled) {
-            listOf(MainTab.HOME, MainTab.PRESETS, MainTab.TUNING, MainTab.LOGS, MainTab.LAB)
-        } else {
-            listOf(MainTab.HOME, MainTab.PRESETS, MainTab.TUNING, MainTab.LAB)
-        }
+    val allTabs = remember {
+        listOf(MainTab.HOME, MainTab.PRESETS, MainTab.TUNING, MainTab.LOGS, MainTab.LAB)
     }
 
     LaunchedEffect(state.logCaptureEnabled) {
@@ -154,21 +158,47 @@ fun MainScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            visibleTabs.forEach { tab ->
+                            allTabs.forEach { tab ->
                                 val selected = currentTab == tab
-                                ClassicM3NavBarItem(
-                                    tab = tab,
-                                    selected = selected,
-                                    onClick = {
-                                        if (!selected) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            currentTab = tab
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .width(72.dp)
-                                        .height(56.dp)
-                                )
+                                if (tab == MainTab.LOGS) {
+                                    AnimatedVisibility(
+                                        visible = state.logCaptureEnabled,
+                                        enter = expandVertically(
+                                            animationSpec = spring(dampingRatio = 0.84f, stiffness = 360f)
+                                        ) + fadeIn(tween(220)) + scaleIn(tween(260), initialScale = 0.82f),
+                                        exit = shrinkVertically(
+                                            animationSpec = spring(dampingRatio = 0.88f, stiffness = 400f)
+                                        ) + fadeOut(tween(150)) + scaleOut(tween(180), targetScale = 0.82f)
+                                    ) {
+                                        ClassicM3NavBarItem(
+                                            tab = tab,
+                                            selected = selected,
+                                            onClick = {
+                                                if (!selected) {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    currentTab = tab
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .width(72.dp)
+                                                .height(56.dp)
+                                        )
+                                    }
+                                } else {
+                                    ClassicM3NavBarItem(
+                                        tab = tab,
+                                        selected = selected,
+                                        onClick = {
+                                            if (!selected) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                currentTab = tab
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .width(72.dp)
+                                            .height(56.dp)
+                                    )
+                                }
                             }
                         }
                         Spacer(Modifier.weight(1f))
@@ -185,10 +215,7 @@ fun MainScreen(
                             currentTab = currentTab,
                             state = state,
                             callbacks = callbacks,
-                            onOpenSetupWizard = { origin ->
-                                wizardOriginRect = origin
-                                showWizardSheet = true
-                            }
+                            onOpenSetupWizard = { showWizardSheet = true }
                         )
                     }
                 }
@@ -200,7 +227,7 @@ fun MainScreen(
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 bottomBar = {
                     ClassicM3NavigationBar(
-                        tabs = visibleTabs,
+                        showLogsTab = state.logCaptureEnabled,
                         currentTab = currentTab,
                         onSelectTab = { currentTab = it }
                     )
@@ -219,10 +246,7 @@ fun MainScreen(
                         currentTab = currentTab,
                         state = state,
                         callbacks = callbacks,
-                        onOpenSetupWizard = { origin ->
-                            wizardOriginRect = origin
-                            showWizardSheet = true
-                        }
+                        onOpenSetupWizard = { showWizardSheet = true }
                     )
                 }
             }
@@ -233,7 +257,6 @@ fun MainScreen(
         SetupWizardBottomSheet(
             state = state,
             callbacks = callbacks,
-            originRect = wizardOriginRect,
             onDismiss = { showWizardSheet = false }
         )
     }
@@ -241,40 +264,102 @@ fun MainScreen(
 
 @Composable
 private fun ClassicM3NavigationBar(
-    tabs: List<MainTab>,
+    showLogsTab: Boolean,
     currentTab: MainTab,
     onSelectTab: (MainTab) -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
+    val allTabs = remember {
+        listOf(MainTab.HOME, MainTab.PRESETS, MainTab.TUNING, MainTab.LOGS, MainTab.LAB)
+    }
+    val logsRawProgress by animateFloatAsState(
+        targetValue = if (showLogsTab) 1f else 0f,
+        animationSpec = spring(
+            dampingRatio = 0.84f,
+            stiffness = 340f
+        ),
+        label = "navLogsPresence"
+    )
+    val logsProgress = logsRawProgress.coerceIn(0f, 1f)
 
     Surface(
         color = cs.surfaceContainer,
         tonalElevation = 0.dp
     ) {
-        Row(
+        Layout(
             modifier = Modifier
                 .fillMaxWidth()
                 .windowInsetsPadding(NavigationBarDefaults.windowInsets)
                 .height(62.dp)
                 .padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            tabs.forEach { tab ->
-                val selected = tab == currentTab
-                ClassicM3NavBarItem(
-                    tab = tab,
-                    selected = selected,
-                    onClick = {
-                        if (!selected) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSelectTab(tab)
+            content = {
+                allTabs.forEach { tab ->
+                    val selected = tab == currentTab
+                    val isLogs = tab == MainTab.LOGS
+                    val itemAlpha = if (isLogs) {
+                        ((logsProgress - 0.16f) / 0.84f).coerceIn(0f, 1f)
+                    } else {
+                        1f
+                    }
+                    val itemScale = if (isLogs) {
+                        0.72f + 0.28f * logsProgress
+                    } else {
+                        1f
+                    }
+                    val itemModifier = if (isLogs) {
+                        Modifier
+                            .fillMaxHeight()
+                            .graphicsLayer {
+                                alpha = itemAlpha
+                                scaleX = itemScale
+                                scaleY = itemScale
+                            }
+                    } else {
+                        Modifier.fillMaxHeight()
+                    }
+                    ClassicM3NavBarItem(
+                        tab = tab,
+                        selected = selected,
+                        enabled = !isLogs || (showLogsTab && logsProgress > 0.3f),
+                        onClick = {
+                            if (!selected) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelectTab(tab)
+                            }
+                        },
+                        modifier = itemModifier
+                    )
+                }
+            }
+        ) { measurables, constraints ->
+            val totalW = constraints.maxWidth
+            val h = constraints.maxHeight
+            val totalSlots = 4f + logsProgress
+            val slotW = if (totalSlots > 0f) totalW / totalSlots else 0f
+            val fixedSlotPx = slotW.roundToInt().coerceAtLeast(1)
+            val childConstraints = Constraints.fixed(fixedSlotPx, h)
+            val placeables = measurables.map { it.measure(childConstraints) }
+
+            layout(totalW, h) {
+                var cursorX = 0f
+                allTabs.forEachIndexed { idx, tab ->
+                    val placeable = placeables[idx]
+                    if (tab == MainTab.LOGS) {
+                        val allocatedW = slotW * logsProgress
+                        if (logsProgress > 0.01f) {
+                            val centerX = cursorX + allocatedW * 0.5f
+                            val x = (centerX - placeable.width * 0.5f).roundToInt()
+                            placeable.placeRelative(x, 0, zIndex = -1f)
                         }
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                )
+                        cursorX += allocatedW
+                    } else {
+                        val centerX = cursorX + slotW * 0.5f
+                        val x = (centerX - placeable.width * 0.5f).roundToInt()
+                        placeable.placeRelative(x, 0, zIndex = 0f)
+                        cursorX += slotW
+                    }
+                }
             }
         }
     }
@@ -285,7 +370,8 @@ private fun ClassicM3NavBarItem(
     tab: MainTab,
     selected: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
 ) {
     val cs = MaterialTheme.colorScheme
     val interactionSource = remember { MutableInteractionSource() }
@@ -346,6 +432,7 @@ private fun ClassicM3NavBarItem(
     Box(
         modifier = modifier
             .clickable(
+                enabled = enabled,
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick
@@ -408,7 +495,7 @@ private fun TabContentHost(
     currentTab: MainTab,
     state: MainUiState,
     callbacks: MainScreenCallbacks,
-    onOpenSetupWizard: (Rect?) -> Unit
+    onOpenSetupWizard: () -> Unit
 ) {
     Crossfade(
         targetState = currentTab,

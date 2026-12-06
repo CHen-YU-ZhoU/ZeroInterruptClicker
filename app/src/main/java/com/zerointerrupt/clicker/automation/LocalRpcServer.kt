@@ -47,7 +47,7 @@ object LocalRpcServer {
     fun syncWithSettings(context: Context) {
         val appCtx = context.applicationContext
         val settings = ClickConfigStore.loadSettings(appCtx)
-        if (settings.proModeEnabled && settings.rpcBridgeEnabled) {
+        if (settings.rpcBridgeEnabled) {
             start(appCtx)
         } else {
             stop()
@@ -134,7 +134,7 @@ object LocalRpcServer {
         }
 
         val settings = ClickConfigStore.loadSettings(context)
-        if (!settings.proModeEnabled || !settings.rpcBridgeEnabled) {
+        if (!settings.rpcBridgeEnabled) {
             return JSONObject().put("ok", false).put("error", "rpc_bridge_disabled").toString()
         }
         val token = req.optString("token", "")
