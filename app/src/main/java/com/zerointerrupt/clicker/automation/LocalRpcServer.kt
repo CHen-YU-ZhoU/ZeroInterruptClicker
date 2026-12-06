@@ -34,19 +34,31 @@ import java.security.MessageDigest
 object LocalRpcServer {
     private const val TAG = "LocalRpcServer"
     const val RPC_PORT = 27183
+    private const val SOCKET_READ_TIMEOUT_MS = 10_000
+    private const val MAX_LINE_BYTES = 64 * 1024
+    private const val MAX_CONCURRENT_CLIENTS = 8
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lifecycleLock = Any()
+    private val clientSlots = java.util.concurrent.Semaphore(MAX_CONCURRENT_CLIENTS)
 
     @Volatile
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
+
+    @Volatile
+    private var cachedRpcEnabled: Boolean = false
+
+    @Volatile
+    private var cachedRpcToken: String = ""
 
     fun isRunning(): Boolean = serverSocket?.let { !it.isClosed } == true
 
     fun syncWithSettings(context: Context) {
         val appCtx = context.applicationContext
         val settings = ClickConfigStore.loadSettings(appCtx)
+        cachedRpcEnabled = settings.rpcBridgeEnabled
+        cachedRpcToken = settings.rpcToken
         if (settings.rpcBridgeEnabled) {
             start(appCtx)
         } else {
@@ -72,7 +84,20 @@ object LocalRpcServer {
                         } catch (_: Throwable) {
                             break
                         }
-                        launch { handleClient(appCtx, client) }
+                        if (!clientSlots.tryAcquire()) {
+                            try {
+                                client.close()
+                            } catch (_: Throwable) {
+                            }
+                            continue
+                        }
+                        launch {
+                            try {
+                                handleClient(appCtx, client)
+                            } finally {
+                                clientSlots.release()
+                            }
+                        }
                     }
                 }
             } catch (t: Throwable) {
@@ -102,14 +127,46 @@ object LocalRpcServer {
         )
     }
 
+    private fun readBoundedLine(input: java.io.InputStream, maxBytes: Int): String? {
+        val buf = java.io.ByteArrayOutputStream(256)
+        var b: Int
+        while (true) {
+            b = input.read()
+            if (b == -1) {
+                return if (buf.size() == 0) null else buf.toString(Charsets.UTF_8.name())
+            }
+            if (b == '\n'.code) {
+                break
+            }
+            if (b == '\r'.code) {
+                continue
+            }
+            if (buf.size() >= maxBytes) {
+                throw java.io.IOException("rpc_line_too_large")
+            }
+            buf.write(b)
+        }
+        return buf.toString(Charsets.UTF_8.name())
+    }
+
     private fun handleClient(context: Context, socket: Socket) {
         try {
             socket.tcpNoDelay = true
-            val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+            socket.soTimeout = SOCKET_READ_TIMEOUT_MS
+            val rawIn = java.io.BufferedInputStream(socket.getInputStream(), 4096)
             val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8))
 
             while (true) {
-                val line = reader.readLine() ?: break
+                val line = try {
+                    readBoundedLine(rawIn, MAX_LINE_BYTES)
+                } catch (e: java.io.IOException) {
+                    if (e.message == "rpc_line_too_large") {
+                        writer.write(JSONObject().put("ok", false).put("error", "line_too_large").toString())
+                        writer.write("\n")
+                        writer.flush()
+                    }
+                    break
+                } ?: break
                 val trimmed = line.trim().trimStart('\uFEFF')
                 if (trimmed.isEmpty()) continue
                 val response = processRequestLine(context, trimmed)
@@ -133,12 +190,11 @@ object LocalRpcServer {
             return JSONObject().put("ok", false).put("error", "invalid_json").toString()
         }
 
-        val settings = ClickConfigStore.loadSettings(context)
-        if (!settings.rpcBridgeEnabled) {
+        if (!cachedRpcEnabled) {
             return JSONObject().put("ok", false).put("error", "rpc_bridge_disabled").toString()
         }
         val token = req.optString("token", "")
-        if (!isTokenValid(settings.rpcToken, token)) {
+        if (!isTokenValid(cachedRpcToken, token)) {
             return JSONObject().put("ok", false).put("error", "unauthorized").toString()
         }
 

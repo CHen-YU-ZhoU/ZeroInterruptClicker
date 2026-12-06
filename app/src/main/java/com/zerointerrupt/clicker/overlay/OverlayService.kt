@@ -509,8 +509,6 @@ class OverlayService : Service(), ControlBarView.Listener {
         emergencyUngrabJob?.cancel()
         clickingCompletedJob?.cancel()
         hybridTouchPointsJob?.cancel()
-        val settings = ClickConfigStore.loadSettings(this)
-        val keepEngineAliveForRpc = settings.rpcBridgeEnabled
         stopClickingInternal()
         dismissTunePanel()
         removeAllAnchorWindows()
@@ -521,8 +519,7 @@ class OverlayService : Service(), ControlBarView.Listener {
         OverlayStateHub.setOverlayVisible(this, false)
         ShizukuController.releaseOverlayEngineAsync(
             shouldReleaseHardware = {
-                !keepEngineAliveForRpc &&
-                    !OverlayStateHub.overlayVisible.value &&
+                !OverlayStateHub.overlayVisible.value &&
                     OverlayStateHub.activeQuickTriggerPresetIds.value.isEmpty()
             }
         )

@@ -1,5 +1,6 @@
 package com.zerointerrupt.clicker;
 
+import android.os.ParcelFileDescriptor;
 import com.zerointerrupt.clicker.ClickTargetParceled;
 import com.zerointerrupt.clicker.ITouchMuxCallback;
 
@@ -68,6 +69,17 @@ interface ITouchMuxService {
         in int[] eventKinds,
         in float[] normXs,
         in float[] normYs,
+        long totalDurationMs,
+        int loopCount,
+        int displayWidth,
+        int displayHeight,
+        int rotation,
+        boolean allowFallback,
+        int preferredBackend
+    );
+    int startRawMacroFromFd(
+        in ParcelFileDescriptor dataFd,
+        int eventCount,
         long totalDurationMs,
         int loopCount,
         int displayWidth,

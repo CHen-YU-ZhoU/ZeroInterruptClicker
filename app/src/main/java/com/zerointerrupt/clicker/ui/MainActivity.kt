@@ -247,9 +247,7 @@ class MainActivity : ComponentActivity() {
 
             ZeroInterruptTheme(
                 darkTheme = darkTheme,
-                dynamicColor = mergedState.dynamicColor,
-                colorSaturationBoost = mergedState.colorSaturationBoost,
-                colorLightnessBoost = mergedState.colorLightnessBoost
+                dynamicColor = mergedState.dynamicColor
             ) {
                 PopupOverlayContainer {
                     MainScreen(
@@ -429,8 +427,6 @@ class MainActivity : ComponentActivity() {
             screenHeightPx = metrics.heightPx,
             themeMode = settings.themeMode,
             dynamicColor = settings.dynamicColor,
-            colorSaturationBoost = settings.colorSaturationBoost,
-            colorLightnessBoost = settings.colorLightnessBoost,
             launcherIconMode = settings.launcherIconMode,
             volumeKeyToggleEnabled = settings.volumeKeyToggleEnabled,
             targetLongPressTriggerEnabled = settings.targetLongPressTriggerEnabled,
@@ -1079,56 +1075,6 @@ class MainActivity : ComponentActivity() {
             },
             onDynamicColorChange = { enabled ->
                 saveCurrentSettings({ it.copy(dynamicColor = enabled) }, notifyOverlay = true)
-            },
-            onColorSaturationBoostChange = { boost, commit ->
-                val clamped = boost.coerceIn(
-                    ClickGlobalSettings.MIN_COLOR_SATURATION_BOOST,
-                    ClickGlobalSettings.MAX_COLOR_SATURATION_BOOST
-                )
-                uiModel = uiModel.copy(colorSaturationBoost = clamped)
-                if (commit) {
-                    saveCurrentSettings({ it.copy(colorSaturationBoost = clamped) }, notifyOverlay = true)
-                }
-            },
-            onColorLightnessBoostChange = { boost, commit ->
-                val clamped = boost.coerceIn(
-                    ClickGlobalSettings.MIN_COLOR_LIGHTNESS_BOOST,
-                    ClickGlobalSettings.MAX_COLOR_LIGHTNESS_BOOST
-                )
-                uiModel = uiModel.copy(colorLightnessBoost = clamped)
-                if (commit) {
-                    saveCurrentSettings({ it.copy(colorLightnessBoost = clamped) }, notifyOverlay = true)
-                }
-            },
-            onApplyColorTuning = { satBoost, litBoost ->
-                val clampedSat = satBoost.coerceIn(
-                    ClickGlobalSettings.MIN_COLOR_SATURATION_BOOST,
-                    ClickGlobalSettings.MAX_COLOR_SATURATION_BOOST
-                )
-                val clampedLit = litBoost.coerceIn(
-                    ClickGlobalSettings.MIN_COLOR_LIGHTNESS_BOOST,
-                    ClickGlobalSettings.MAX_COLOR_LIGHTNESS_BOOST
-                )
-                saveCurrentSettings(
-                    mutate = {
-                        it.copy(
-                            colorSaturationBoost = clampedSat,
-                            colorLightnessBoost = clampedLit
-                        )
-                    },
-                    notifyOverlay = true
-                )
-            },
-            onResetColorTuning = {
-                saveCurrentSettings(
-                    mutate = {
-                        it.copy(
-                            colorSaturationBoost = ClickGlobalSettings.DEFAULT_COLOR_SATURATION_BOOST,
-                            colorLightnessBoost = ClickGlobalSettings.DEFAULT_COLOR_LIGHTNESS_BOOST
-                        )
-                    },
-                    notifyOverlay = true
-                )
             },
             onShowPresetQuickTrigger = { config ->
                 if (!Settings.canDrawOverlays(this)) {

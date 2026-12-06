@@ -304,6 +304,16 @@ object ShizukuController {
         }
     }
 
+    private val globalDisplayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == Display.DEFAULT_DISPLAY && service != null) {
+                scope.launch { updateDisplayMetrics() }
+            }
+        }
+    }
+
     fun initialize(context: Context) {
         if (appContext == null) {
             appContext = context.applicationContext
@@ -315,6 +325,11 @@ object ShizukuController {
             Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
             Shizuku.addBinderDeadListener(binderDeadListener)
             Shizuku.addRequestPermissionResultListener(permissionResultListener)
+            try {
+                val dm = ctx.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+                dm?.registerDisplayListener(globalDisplayListener, null)
+            } catch (_: Throwable) {
+            }
             listenersRegistered = true
         }
         evaluateShizukuState()
@@ -1084,20 +1099,70 @@ object ShizukuController {
                 ensureNativeIfVerified()
             }
             val metrics = getDisplayScreenMetrics(ctx)
-            val mode = svc.startRawMacro(
-                plan.timesMs,
-                plan.fingerIds,
-                plan.eventKinds,
-                plan.normXs,
-                plan.normYs,
-                plan.totalDurationMs,
-                loopCount.coerceIn(0, 9999),
-                metrics.widthPx,
-                metrics.heightPx,
-                metrics.rotation,
-                true,
-                settings.preferredBackend
-            )
+            val eventCount = plan.timesMs.size
+            val mode = if (eventCount > 2000) {
+                val pipe = android.os.ParcelFileDescriptor.createPipe()
+                val readFd = pipe[0]
+                val writeFd = pipe[1]
+                scope.launch(Dispatchers.IO) {
+                    try {
+                        java.io.DataOutputStream(
+                            java.io.BufferedOutputStream(
+                                android.os.ParcelFileDescriptor.AutoCloseOutputStream(writeFd),
+                                16 * 1024
+                            )
+                        ).use { out ->
+                            for (i in 0 until eventCount) {
+                                out.writeLong(plan.timesMs[i])
+                                out.writeInt(plan.fingerIds[i])
+                                out.writeInt(plan.eventKinds[i])
+                                out.writeFloat(plan.normXs[i])
+                                out.writeFloat(plan.normYs[i])
+                            }
+                            out.flush()
+                        }
+                    } catch (e: Throwable) {
+                        Log.w(TAG, "Raw macro pipe write interrupted", e)
+                        try {
+                            writeFd.close()
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+                try {
+                    svc.startRawMacroFromFd(
+                        readFd,
+                        eventCount,
+                        plan.totalDurationMs,
+                        loopCount.coerceIn(0, 9999),
+                        metrics.widthPx,
+                        metrics.heightPx,
+                        metrics.rotation,
+                        true,
+                        settings.preferredBackend
+                    )
+                } finally {
+                    try {
+                        readFd.close()
+                    } catch (_: Throwable) {
+                    }
+                }
+            } else {
+                svc.startRawMacro(
+                    plan.timesMs,
+                    plan.fingerIds,
+                    plan.eventKinds,
+                    plan.normXs,
+                    plan.normYs,
+                    plan.totalDurationMs,
+                    loopCount.coerceIn(0, 9999),
+                    metrics.widthPx,
+                    metrics.heightPx,
+                    metrics.rotation,
+                    true,
+                    settings.preferredBackend
+                )
+            }
             _engineSnapshot.value = _engineSnapshot.value.copy(
                 engineMode = if (mode > 0) mode else TouchMuxUserService.MODE_IDLE,
                 preferredBackend = settings.preferredBackend,

@@ -7,7 +7,12 @@ import com.zerointerrupt.clicker.BuildConfig
 import com.zerointerrupt.clicker.ClickTargetParceled
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 import java.security.SecureRandom
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 import kotlin.math.max
 
 enum class ActionType(val code: Int, val label: String) {
@@ -487,8 +492,6 @@ data class ClickGlobalSettings(
     val anchorSizeScale: Float = DEFAULT_ANCHOR_SIZE_SCALE,
     val themeMode: Int = THEME_SYSTEM,
     val dynamicColor: Boolean = true,
-    val colorSaturationBoost: Float = DEFAULT_COLOR_SATURATION_BOOST,
-    val colorLightnessBoost: Float = DEFAULT_COLOR_LIGHTNESS_BOOST,
     val launcherIconMode: Int = LAUNCHER_SYSTEM,
     val volumeKeyToggleEnabled: Boolean = true,
     val targetLongPressTriggerEnabled: Boolean = false,
@@ -543,14 +546,6 @@ data class ClickGlobalSettings(
         const val BASE_COLOR_SATURATION_OFFSET = 0.03f
         const val BASE_COLOR_LIGHTNESS_OFFSET = -0.02f
 
-        const val DEFAULT_COLOR_SATURATION_BOOST = 0.0f
-        const val MIN_COLOR_SATURATION_BOOST = -0.25f
-        const val MAX_COLOR_SATURATION_BOOST = 0.45f
-
-        const val DEFAULT_COLOR_LIGHTNESS_BOOST = 0.0f
-        const val MIN_COLOR_LIGHTNESS_BOOST = -0.10f
-        const val MAX_COLOR_LIGHTNESS_BOOST = 0.15f
-
         const val LAUNCHER_SYSTEM = 0
         const val LAUNCHER_DARK = 1
         const val LAUNCHER_LIGHT = 2
@@ -588,8 +583,6 @@ object ClickConfigStore {
     private const val KEY_ANCHOR_SIZE_SCALE = "anchor_size_scale"
     private const val KEY_THEME_MODE = "theme_mode"
     private const val KEY_DYNAMIC_COLOR = "dynamic_color"
-    private const val KEY_COLOR_SAT_BOOST = "color_sat_boost_v2"
-    private const val KEY_COLOR_LIGHT_BOOST = "color_light_boost_v2"
     private const val KEY_LAUNCHER_ICON_MODE = "launcher_icon_mode"
     private const val KEY_VOL_KEY_TOGGLE = "volume_key_toggle_enabled"
     private const val KEY_TARGET_LONG_PRESS_TRIGGER = "target_long_press_trigger_enabled"
@@ -673,20 +666,6 @@ object ClickConfigStore {
             themeMode = prefs.getInt(KEY_THEME_MODE, ClickGlobalSettings.THEME_SYSTEM)
                 .coerceIn(ClickGlobalSettings.THEME_SYSTEM, ClickGlobalSettings.THEME_DARK),
             dynamicColor = prefs.getBoolean(KEY_DYNAMIC_COLOR, true),
-            colorSaturationBoost = prefs.getFloat(
-                KEY_COLOR_SAT_BOOST,
-                ClickGlobalSettings.DEFAULT_COLOR_SATURATION_BOOST
-            ).coerceIn(
-                ClickGlobalSettings.MIN_COLOR_SATURATION_BOOST,
-                ClickGlobalSettings.MAX_COLOR_SATURATION_BOOST
-            ),
-            colorLightnessBoost = prefs.getFloat(
-                KEY_COLOR_LIGHT_BOOST,
-                ClickGlobalSettings.DEFAULT_COLOR_LIGHTNESS_BOOST
-            ).coerceIn(
-                ClickGlobalSettings.MIN_COLOR_LIGHTNESS_BOOST,
-                ClickGlobalSettings.MAX_COLOR_LIGHTNESS_BOOST
-            ),
             launcherIconMode = prefs.getInt(KEY_LAUNCHER_ICON_MODE, ClickGlobalSettings.LAUNCHER_SYSTEM)
                 .coerceIn(ClickGlobalSettings.LAUNCHER_SYSTEM, ClickGlobalSettings.LAUNCHER_LIGHT),
             volumeKeyToggleEnabled = prefs.getBoolean(KEY_VOL_KEY_TOGGLE, true),
@@ -737,20 +716,6 @@ object ClickConfigStore {
             )
             .putInt(KEY_THEME_MODE, settings.themeMode)
             .putBoolean(KEY_DYNAMIC_COLOR, settings.dynamicColor)
-            .putFloat(
-                KEY_COLOR_SAT_BOOST,
-                settings.colorSaturationBoost.coerceIn(
-                    ClickGlobalSettings.MIN_COLOR_SATURATION_BOOST,
-                    ClickGlobalSettings.MAX_COLOR_SATURATION_BOOST
-                )
-            )
-            .putFloat(
-                KEY_COLOR_LIGHT_BOOST,
-                settings.colorLightnessBoost.coerceIn(
-                    ClickGlobalSettings.MIN_COLOR_LIGHTNESS_BOOST,
-                    ClickGlobalSettings.MAX_COLOR_LIGHTNESS_BOOST
-                )
-            )
             .putInt(
                 KEY_LAUNCHER_ICON_MODE,
                 settings.launcherIconMode.coerceIn(
@@ -879,58 +844,152 @@ object ClickConfigStore {
         }
     }
 
+    private const val PRESETS_DIR_NAME = "presets"
+    private const val RAW_MACROS_DIR_NAME = "raw_macros"
+    private const val PRESETS_INDEX_FILE = "presets_index.json"
+    private val presetStorageLock = ReentrantReadWriteLock()
+
+    private fun presetsDir(context: Context): File = File(context.filesDir, PRESETS_DIR_NAME)
+
+    private fun rawMacrosDir(context: Context): File = File(presetsDir(context), RAW_MACROS_DIR_NAME)
+
+    private fun presetsIndexFile(context: Context): File = File(presetsDir(context), PRESETS_INDEX_FILE)
+
+    private fun safeFileKey(id: String): String =
+        id.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "preset" }
+
+    private fun rawMacroFile(context: Context, presetId: String): File =
+        File(rawMacrosDir(context), "${safeFileKey(presetId)}.macro.json")
+
+    private fun writeTextAtomically(target: File, content: String) {
+        target.parentFile?.mkdirs()
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        FileOutputStream(tmp).use { fos ->
+            fos.write(content.toByteArray(Charsets.UTF_8))
+            fos.flush()
+            try {
+                fos.fd.sync()
+            } catch (_: Throwable) {
+            }
+        }
+        if (!tmp.renameTo(target)) {
+            if (target.exists()) {
+                target.delete()
+            }
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        }
+    }
+
+    private fun backupCorruptedFile(file: File) {
+        if (!file.exists()) return
+        try {
+            val bak = File(file.parentFile, "${file.name}.${System.currentTimeMillis()}.bak")
+            if (!file.renameTo(bak)) {
+                file.copyTo(bak, overwrite = true)
+                file.delete()
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun parsePresetsJsonArray(
+        context: Context,
+        raw: String
+    ): Pair<MutableList<ClickPreset>, Boolean> {
+        var migratedLegacyFrozen = false
+        val arr = JSONArray(raw)
+        val list = mutableListOf<ClickPreset>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val id = obj.optString("id", "").ifBlank { "preset_${i + 1}" }
+            var name = obj.optString("name", "").ifBlank { "方案 ${i + 1}" }
+            val execMode = ExecutionMode.fromCode(obj.optInt("executionMode", 0))
+            val loopCount = obj.optInt("presetLoopCount", 0)
+                .coerceIn(ClickTarget.MIN_REPEAT_COUNT, ClickTarget.MAX_REPEAT_COUNT)
+            var frozen = if (obj.has("isFrozen")) obj.optBoolean("isFrozen", false) else false
+            if (!obj.has("isFrozen") && name.trimStart().startsWith("#")) {
+                name = name.trimStart().dropWhile { it == '#' }.trimStart().ifEmpty { "方案 ${i + 1}" }
+                frozen = true
+                migratedLegacyFrozen = true
+            }
+            val parentId = obj.optString("parentPresetId", "")
+            val isRecorded = obj.optBoolean("isRecordedMacro", false)
+            val isRaw = obj.optBoolean("isRawMacro", false)
+            var rawJson = obj.optString("rawMacroJson", "")
+            if (isRaw && rawJson.isBlank()) {
+                val macroFile = rawMacroFile(context, id)
+                if (macroFile.exists()) {
+                    rawJson = try {
+                        macroFile.readText(Charsets.UTF_8)
+                    } catch (_: Throwable) {
+                        backupCorruptedFile(macroFile)
+                        ""
+                    }
+                }
+            }
+            val targets = jsonArrayToTargets(
+                obj.optJSONArray("targets"),
+                defaultRepeat = ClickTarget.defaultRepeatFor(execMode)
+            )
+            list += ClickPreset(
+                id = id,
+                name = name,
+                executionMode = execMode,
+                presetLoopCount = loopCount,
+                isFrozen = frozen,
+                parentPresetId = parentId,
+                isRecordedMacro = isRecorded,
+                isRawMacro = isRaw,
+                rawMacroJson = rawJson,
+                targets = targets
+            )
+        }
+        return list to migratedLegacyFrozen
+    }
+
     fun loadPresets(context: Context): MutableList<ClickPreset> {
         val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        val raw = prefs.getString(KEY_PRESETS_JSON, null)
+        val indexFile = presetsIndexFile(context)
+
+        var migratedFromSp = false
         var migratedLegacyFrozen = false
-        val parsed = if (!raw.isNullOrBlank()) {
-            try {
-                val arr = JSONArray(raw)
-                val list = mutableListOf<ClickPreset>()
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val id = obj.optString("id", "").ifBlank { "preset_${i + 1}" }
-                    var name = obj.optString("name", "").ifBlank { "方案 ${i + 1}" }
-                    val execMode = ExecutionMode.fromCode(obj.optInt("executionMode", 0))
-                    val loopCount = obj.optInt("presetLoopCount", 0)
-                        .coerceIn(ClickTarget.MIN_REPEAT_COUNT, ClickTarget.MAX_REPEAT_COUNT)
-                    var frozen = if (obj.has("isFrozen")) obj.optBoolean("isFrozen", false) else false
-                    if (!obj.has("isFrozen") && name.trimStart().startsWith("#")) {
-                        name = name.trimStart().dropWhile { it == '#' }.trimStart().ifEmpty { "方案 ${i + 1}" }
-                        frozen = true
-                        migratedLegacyFrozen = true
+        val parsed: MutableList<ClickPreset> = presetStorageLock.read {
+            if (indexFile.exists()) {
+                try {
+                    val rawFile = indexFile.readText(Charsets.UTF_8)
+                    if (rawFile.isNotBlank()) {
+                        val (list, legacyFrozen) = parsePresetsJsonArray(context, rawFile)
+                        migratedLegacyFrozen = legacyFrozen
+                        list
+                    } else {
+                        mutableListOf()
                     }
-                    val parentId = obj.optString("parentPresetId", "")
-                    val isRecorded = obj.optBoolean("isRecordedMacro", false)
-                    val isRaw = obj.optBoolean("isRawMacro", false)
-                    val rawJson = obj.optString("rawMacroJson", "")
-                    val targets = jsonArrayToTargets(
-                        obj.optJSONArray("targets"),
-                        defaultRepeat = ClickTarget.defaultRepeatFor(execMode)
-                    )
-                    list += ClickPreset(
-                        id = id,
-                        name = name,
-                        executionMode = execMode,
-                        presetLoopCount = loopCount,
-                        isFrozen = frozen,
-                        parentPresetId = parentId,
-                        isRecordedMacro = isRecorded,
-                        isRawMacro = isRaw,
-                        rawMacroJson = rawJson,
-                        targets = targets
-                    )
+                } catch (_: Throwable) {
+                    backupCorruptedFile(indexFile)
+                    mutableListOf()
                 }
-                list
-            } catch (_: Throwable) {
-                mutableListOf()
+            } else {
+                val rawSp = prefs.getString(KEY_PRESETS_JSON, null)
+                if (!rawSp.isNullOrBlank()) {
+                    try {
+                        val (list, legacyFrozen) = parsePresetsJsonArray(context, rawSp)
+                        migratedLegacyFrozen = legacyFrozen
+                        migratedFromSp = list.isNotEmpty()
+                        list
+                    } catch (_: Throwable) {
+                        mutableListOf()
+                    }
+                } else {
+                    mutableListOf()
+                }
             }
-        } else {
-            mutableListOf()
         }
 
         if (parsed.isNotEmpty()) {
-            var changed = migratedLegacyFrozen
+            var changed = migratedLegacyFrozen || migratedFromSp
             if (!prefs.getBoolean(KEY_MIGRATED_CONCURRENT_ZERO, false)) {
                 for (p in parsed) {
                     if (p.executionMode == ExecutionMode.CONCURRENT) {
@@ -968,40 +1027,62 @@ object ClickConfigStore {
         presets: List<ClickPreset>,
         activePresetId: String
     ) {
-        val safeList = if (presets.isEmpty()) {
-            listOf(ClickPreset(id = DEFAULT_PRESET_ID, name = "方案 1"))
-        } else {
-            presets
+        presetStorageLock.write {
+            val safeList = if (presets.isEmpty()) {
+                listOf(ClickPreset(id = DEFAULT_PRESET_ID, name = "方案 1"))
+            } else {
+                presets
+            }
+            val active = safeList.firstOrNull { it.id == activePresetId } ?: safeList.first()
+            val array = JSONArray()
+            val keepMacroFiles = HashSet<String>()
+
+            for (preset in safeList) {
+                if (preset.isRawMacro && preset.rawMacroJson.isNotBlank()) {
+                    val mFile = rawMacroFile(context, preset.id)
+                    keepMacroFiles += mFile.name
+                    try {
+                        writeTextAtomically(mFile, preset.rawMacroJson)
+                    } catch (_: Throwable) {
+                    }
+                }
+                array.put(JSONObject().apply {
+                    put("id", preset.id)
+                    put("name", preset.name)
+                    put("executionMode", preset.executionMode.code)
+                    put("presetLoopCount", preset.presetLoopCount.coerceIn(ClickTarget.MIN_REPEAT_COUNT, ClickTarget.MAX_REPEAT_COUNT))
+                    put("isFrozen", preset.isFrozen)
+                    if (preset.parentPresetId.isNotBlank()) {
+                        put("parentPresetId", preset.parentPresetId)
+                    }
+                    if (preset.isRecordedMacro) {
+                        put("isRecordedMacro", true)
+                    }
+                    if (preset.isRawMacro) {
+                        put("isRawMacro", true)
+                    }
+                    put("targets", targetsToJsonArray(preset.targets))
+                })
+            }
+
+            // Clean up orphaned raw macro files belonging to deleted presets
+            val macroDir = rawMacrosDir(context)
+            if (macroDir.exists()) {
+                macroDir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.name.endsWith(".macro.json") && f.name !in keepMacroFiles) {
+                        f.delete()
+                    }
+                }
+            }
+
+            writeTextAtomically(presetsIndexFile(context), array.toString())
+
+            context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+                .remove(KEY_PRESETS_JSON)
+                .remove(KEY_TARGETS)
+                .putString(KEY_ACTIVE_PRESET_ID, active.id)
+                .apply()
         }
-        val active = safeList.firstOrNull { it.id == activePresetId } ?: safeList.first()
-        val array = JSONArray()
-        for (preset in safeList) {
-            array.put(JSONObject().apply {
-                put("id", preset.id)
-                put("name", preset.name)
-                put("executionMode", preset.executionMode.code)
-                put("presetLoopCount", preset.presetLoopCount.coerceIn(ClickTarget.MIN_REPEAT_COUNT, ClickTarget.MAX_REPEAT_COUNT))
-                put("isFrozen", preset.isFrozen)
-                if (preset.parentPresetId.isNotBlank()) {
-                    put("parentPresetId", preset.parentPresetId)
-                }
-                if (preset.isRecordedMacro) {
-                    put("isRecordedMacro", true)
-                }
-                if (preset.isRawMacro) {
-                    put("isRawMacro", true)
-                }
-                if (preset.rawMacroJson.isNotBlank()) {
-                    put("rawMacroJson", preset.rawMacroJson)
-                }
-                put("targets", targetsToJsonArray(preset.targets))
-            })
-        }
-        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
-            .putString(KEY_PRESETS_JSON, array.toString())
-            .putString(KEY_ACTIVE_PRESET_ID, active.id)
-            .putString(KEY_TARGETS, targetsToJsonArray(active.targets).toString())
-            .apply()
     }
 
     fun getActivePresetId(context: Context): String {

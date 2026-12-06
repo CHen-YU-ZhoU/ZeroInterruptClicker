@@ -189,8 +189,6 @@ private fun ColorScheme.withVibrancyTuning(
 fun ZeroInterruptTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     dynamicColor: Boolean = true,
-    colorSaturationBoost: Float = ClickGlobalSettings.DEFAULT_COLOR_SATURATION_BOOST,
-    colorLightnessBoost: Float = ClickGlobalSettings.DEFAULT_COLOR_LIGHTNESS_BOOST,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current

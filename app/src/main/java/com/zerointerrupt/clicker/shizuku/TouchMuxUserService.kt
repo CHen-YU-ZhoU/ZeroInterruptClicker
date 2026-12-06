@@ -1313,6 +1313,66 @@ class TouchMuxUserService() : ITouchMuxService.Stub() {
         }
     }
 
+    override fun startRawMacroFromFd(
+        dataFd: android.os.ParcelFileDescriptor?,
+        eventCount: Int,
+        totalDurationMs: Long,
+        loopCount: Int,
+        displayWidth: Int,
+        displayHeight: Int,
+        rotation: Int,
+        allowFallback: Boolean,
+        prefBackend: Int
+    ): Int {
+        if (dataFd == null || eventCount <= 0 || eventCount > 2_000_000) {
+            try {
+                dataFd?.close()
+            } catch (_: Throwable) {
+            }
+            statusDetail = "Raw macro FD payload invalid."
+            return -1004
+        }
+        val tArr = LongArray(eventCount)
+        val fArr = IntArray(eventCount)
+        val kArr = IntArray(eventCount)
+        val xArr = FloatArray(eventCount)
+        val yArr = FloatArray(eventCount)
+        try {
+            java.io.DataInputStream(
+                java.io.BufferedInputStream(
+                    android.os.ParcelFileDescriptor.AutoCloseInputStream(dataFd),
+                    16 * 1024
+                )
+            ).use { input ->
+                for (i in 0 until eventCount) {
+                    tArr[i] = input.readLong()
+                    fArr[i] = input.readInt()
+                    kArr[i] = input.readInt()
+                    xArr[i] = input.readFloat()
+                    yArr[i] = input.readFloat()
+                }
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to read raw macro stream from FD", t)
+            statusDetail = "Raw macro FD read error: ${t.message}"
+            return -1005
+        }
+        return startRawMacro(
+            timesMs = tArr,
+            fingerIds = fArr,
+            eventKinds = kArr,
+            normXs = xArr,
+            normYs = yArr,
+            totalDurationMs = totalDurationMs,
+            loopCount = loopCount,
+            displayWidth = displayWidth,
+            displayHeight = displayHeight,
+            rotation = rotation,
+            allowFallback = allowFallback,
+            prefBackend = prefBackend
+        )
+    }
+
     override fun startRawMacro(
         timesMs: LongArray?,
         fingerIds: IntArray?,

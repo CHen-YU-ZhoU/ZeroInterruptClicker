@@ -14,8 +14,8 @@ android {
         applicationId = "com.zerointerrupt.clicker"
         minSdk = 26
         targetSdk = 35
-        versionCode = 19
-        versionName = "2.4.5"
+        versionCode = 20
+        versionName = "2.4.6"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
@@ -34,7 +34,8 @@ android {
             isMinifyEnabled = false
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
