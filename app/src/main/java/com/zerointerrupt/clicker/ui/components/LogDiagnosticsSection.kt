@@ -252,12 +252,7 @@ fun LogSegmentedRow(
         animationSpec = spring(dampingRatio = 0.74f, stiffness = 440f),
         label = "logBottomCorner"
     )
-    val cardShape = RoundedCornerShape(
-        topStart = topCorner,
-        topEnd = topCorner,
-        bottomStart = bottomCorner,
-        bottomEnd = bottomCorner
-    )
+    val cardPath = remember { Path() }
     val isUrgent = entry.level == AppLogLevel.CRASH || entry.level == AppLogLevel.ERROR
     val cardBg by animateColorAsState(
         targetValue = when {
@@ -433,15 +428,34 @@ fun LogSegmentedRow(
                 }
             }
 
-            Surface(
-                shape = cardShape,
-                color = cardBg,
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .then(if (listState != null && listIndex >= 0) Modifier.fillMaxHeight() else Modifier)
                     .offset { IntOffset(offsetX.value.roundToInt(), 0) }
                     .padding(start = startMargin, end = endMargin)
-                    .clip(cardShape)
+                    .drawWithContent {
+                        val maxR = minOf(size.width, size.height) * 0.5f
+                        val topR = topCorner.toPx().coerceIn(0f, maxR)
+                        val bottomR = bottomCorner.toPx().coerceIn(0f, maxR)
+                        cardPath.reset()
+                        cardPath.addRoundRect(
+                            RoundRect(
+                                left = 0f,
+                                top = 0f,
+                                right = size.width,
+                                bottom = size.height,
+                                topLeftCornerRadius = CornerRadius(topR, topR),
+                                topRightCornerRadius = CornerRadius(topR, topR),
+                                bottomLeftCornerRadius = CornerRadius(bottomR, bottomR),
+                                bottomRightCornerRadius = CornerRadius(bottomR, bottomR)
+                            )
+                        )
+                        clipPath(cardPath) {
+                            drawRect(color = cardBg)
+                            this@drawWithContent.drawContent()
+                        }
+                    }
                     .draggable(
                         state = draggableState,
                         orientation = Orientation.Horizontal,
@@ -474,7 +488,8 @@ fun LogSegmentedRow(
                     .clickable(enabled = !isDismissing && absOffset < 4f) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onSelect()
-                    }
+                    },
+                contentAlignment = Alignment.CenterStart
             ) {
                 Row(
                     modifier = Modifier

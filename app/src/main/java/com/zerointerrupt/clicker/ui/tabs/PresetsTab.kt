@@ -85,12 +85,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.toRect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -1418,12 +1423,8 @@ private fun TargetRowCard(
         animationSpec = spring(dampingRatio = 0.78f, stiffness = 480f),
         label = "swipeBottomCorner"
     )
-    val cardShape = RoundedCornerShape(
-        topStart = topCorner,
-        topEnd = topCorner,
-        bottomStart = bottomCorner,
-        bottomEnd = bottomCorner
-    )
+    val cardPath = remember { Path() }
+    val cardBg = cs.surfaceContainer
 
     val draggableState = rememberDraggableState { delta ->
         if (!isDismissing) {
@@ -1481,13 +1482,32 @@ private fun TargetRowCard(
             }
         }
 
-        Surface(
-            shape = cardShape,
-            color = cs.surfaceContainer,
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .offset { IntOffset(offsetX.value.roundToInt(), 0) }
-                .clip(cardShape)
+                .drawWithContent {
+                    val maxR = minOf(size.width, size.height) * 0.5f
+                    val topR = topCorner.toPx().coerceIn(0f, maxR)
+                    val bottomR = bottomCorner.toPx().coerceIn(0f, maxR)
+                    cardPath.reset()
+                    cardPath.addRoundRect(
+                        RoundRect(
+                            left = 0f,
+                            top = 0f,
+                            right = size.width,
+                            bottom = size.height,
+                            topLeftCornerRadius = CornerRadius(topR, topR),
+                            topRightCornerRadius = CornerRadius(topR, topR),
+                            bottomLeftCornerRadius = CornerRadius(bottomR, bottomR),
+                            bottomRightCornerRadius = CornerRadius(bottomR, bottomR)
+                        )
+                    )
+                    clipPath(cardPath) {
+                        drawRect(color = cardBg)
+                        this@drawWithContent.drawContent()
+                    }
+                }
                 .draggable(
                     state = draggableState,
                     orientation = Orientation.Horizontal,

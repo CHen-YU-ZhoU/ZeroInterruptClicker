@@ -60,9 +60,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -78,6 +80,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
@@ -145,13 +148,7 @@ fun <T> ExpressiveConnectedGroup(
                 label = "connCorner_$index"
             )
             val clampedInner = innerCorner.coerceIn(0.dp, maxCorner)
-
-            val shape = RoundedCornerShape(
-                topStart = if (isFirst || isSelected) maxCorner else clampedInner,
-                bottomStart = if (isFirst || isSelected) maxCorner else clampedInner,
-                topEnd = if (isLast || isSelected) maxCorner else clampedInner,
-                bottomEnd = if (isLast || isSelected) maxCorner else clampedInner
-            )
+            val bgPath = remember { Path() }
 
             val bgColor by animateColorAsState(
                 targetValue = if (isSelected) cs.primary else cs.secondaryContainer,
@@ -180,10 +177,33 @@ fun <T> ExpressiveConnectedGroup(
                     .graphicsLayer {
                         scaleX = pressScale
                         scaleY = pressScale
-                        this.shape = shape
-                        clip = true
                     }
-                    .background(bgColor)
+                    .drawBehind {
+                        val maxR = minOf(size.width, size.height) * 0.5f
+                        val startR = (if (isFirst || isSelected) maxCorner else clampedInner)
+                            .toPx()
+                            .coerceIn(0f, maxR)
+                        val endR = (if (isLast || isSelected) maxCorner else clampedInner)
+                            .toPx()
+                            .coerceIn(0f, maxR)
+                        val isRtl = layoutDirection == LayoutDirection.Rtl
+                        val leftR = if (isRtl) endR else startR
+                        val rightR = if (isRtl) startR else endR
+                        bgPath.reset()
+                        bgPath.addRoundRect(
+                            RoundRect(
+                                left = 0f,
+                                top = 0f,
+                                right = size.width,
+                                bottom = size.height,
+                                topLeftCornerRadius = CornerRadius(leftR, leftR),
+                                bottomLeftCornerRadius = CornerRadius(leftR, leftR),
+                                topRightCornerRadius = CornerRadius(rightR, rightR),
+                                bottomRightCornerRadius = CornerRadius(rightR, rightR)
+                            )
+                        )
+                        drawPath(path = bgPath, color = bgColor)
+                    }
                     .clickable(
                         interactionSource = interactionSource,
                         indication = null
