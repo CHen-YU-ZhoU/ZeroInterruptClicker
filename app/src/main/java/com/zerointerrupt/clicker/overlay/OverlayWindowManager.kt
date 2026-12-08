@@ -183,6 +183,7 @@ internal class OverlayWindowManager(
         dockRight = (lp.x + initialW / 2) >= (metrics.widthPx / 2)
         bar.setCollapsed(false, dockRight)
         bar.syncWindowPosition(lp.x, lp.y)
+        ensureControlBarDismissTargetAttached()
         windowManager.addView(bar, lp)
         controlBarView = bar
         controlBarLp = lp
@@ -394,40 +395,52 @@ internal class OverlayWindowManager(
         }
     }
 
+    private fun ensureControlBarDismissTargetAttached(): Boolean {
+        if (bottomDismissView != null) return false
+        val bottomMarginPx = (56f * density).roundToInt()
+        val circleSizePx = (78f * density).roundToInt()
+        val view = BottomMagneticDismissView(
+            context = context,
+            initialColors = host.themeColors,
+            circleSizePx = circleSizePx,
+            bottomMarginPx = bottomMarginPx
+        ).apply {
+            visibility = View.GONE
+        }
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+        }
+        return try {
+            windowManager.addView(view, lp)
+            bottomDismissView = view
+            bottomDismissLp = lp
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun showControlBarDismissTarget(screenW: Int, screenH: Int) {
         val bottomMarginPx = (56f * density).roundToInt()
         val circleSizePx = (78f * density).roundToInt()
         dismissCenterX = screenW * 0.5f
         dismissCenterY = screenH - bottomMarginPx - circleSizePx * 0.5f
 
-        if (bottomDismissView == null) {
-            val view = BottomMagneticDismissView(
-                context = context,
-                initialColors = host.themeColors,
-                circleSizePx = circleSizePx,
-                bottomMarginPx = bottomMarginPx
-            ).apply {
-                visibility = View.GONE
-            }
-            val lp = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                PixelFormat.TRANSLUCENT
-            ).apply {
-                gravity = Gravity.TOP or Gravity.START
-            }
-            try {
-                windowManager.addView(view, lp)
-                bottomDismissView = view
-                bottomDismissLp = lp
-                // Keep ControlBarView above the dismiss scrim/circle in WindowManager Z-order
+        val newlyAttached = ensureControlBarDismissTargetAttached()
+        if (newlyAttached) {
+            // Never remove/re-add ControlBarView during an active drag gesture,
+            // as WindowManager detachment cancels the ongoing touch stream.
+            if (controlBarView?.hasActiveTouchGesture() != true) {
                 bringControlBarToFrontIfNeeded()
-            } catch (_: Throwable) {
             }
         } else {
             bottomDismissView?.updateColors(host.themeColors)
