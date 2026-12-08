@@ -713,7 +713,7 @@ object ClickConfigStore {
             defaultMicroJitter = prefs.getBoolean(KEY_DEFAULT_JITTER, true),
             jitterRadiusPx = prefs.getFloat(KEY_JITTER_RADIUS, 4.0f).coerceIn(0f, 16f),
             selfCheckPassed = prefs.getBoolean(KEY_SELF_CHECK_PASSED, false),
-            autoLockOnStart = prefs.getBoolean(KEY_AUTO_LOCK_ON_START, true),
+            autoLockOnStart = true,
             autoCollapseBar = prefs.getBoolean(KEY_AUTO_COLLAPSE_BAR, false),
             showMacroTrajectories = prefs.getBoolean(KEY_SHOW_MACRO_TRAJECTORIES, true),
             lockedAnchorAlpha = prefs.getFloat(KEY_LOCKED_ANCHOR_ALPHA, ClickGlobalSettings.DEFAULT_LOCKED_ALPHA)
@@ -754,7 +754,7 @@ object ClickConfigStore {
             .putBoolean(KEY_DEFAULT_JITTER, settings.defaultMicroJitter)
             .putFloat(KEY_JITTER_RADIUS, settings.jitterRadiusPx.coerceIn(0f, 16f))
             .putBoolean(KEY_SELF_CHECK_PASSED, settings.selfCheckPassed)
-            .putBoolean(KEY_AUTO_LOCK_ON_START, settings.autoLockOnStart)
+            .putBoolean(KEY_AUTO_LOCK_ON_START, true)
             .putBoolean(KEY_AUTO_COLLAPSE_BAR, settings.autoCollapseBar)
             .putBoolean(KEY_SHOW_MACRO_TRAJECTORIES, settings.showMacroTrajectories)
             .putFloat(

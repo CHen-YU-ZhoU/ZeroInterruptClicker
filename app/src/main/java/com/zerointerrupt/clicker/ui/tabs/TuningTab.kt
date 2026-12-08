@@ -301,12 +301,6 @@ private fun InteractionTuningCard(
             )
 
             SettingSwitchRow(
-                title = "启动后锁定锚点",
-                checked = state.autoLockOnStart,
-                onCheckedChange = callbacks.onAutoLockChange
-            )
-
-            SettingSwitchRow(
                 title = "启动后贴边收起",
                 checked = state.autoCollapseBar,
                 onCheckedChange = callbacks.onAutoCollapseChange

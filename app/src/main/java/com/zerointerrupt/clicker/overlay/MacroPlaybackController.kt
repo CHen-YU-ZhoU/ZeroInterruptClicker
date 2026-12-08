@@ -105,8 +105,7 @@ internal class MacroPlaybackController(
             return
         }
 
-        val settings = ClickConfigStore.loadSettings(context)
-        if (!host.isLocked && settings.autoLockOnStart) {
+        if (!host.isLocked) {
             host.applyLockMode(true)
             val startTask = Runnable {
                 pendingAutoLockStartRunnable = null
