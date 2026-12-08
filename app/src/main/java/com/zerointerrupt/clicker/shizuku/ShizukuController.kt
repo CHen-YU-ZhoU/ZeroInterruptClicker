@@ -1009,7 +1009,8 @@ object ShizukuController {
     fun startClicking(
         targets: List<ClickTarget>? = null,
         executionMode: ExecutionMode? = null,
-        presetLoopCount: Int? = null
+        presetLoopCount: Int? = null,
+        playbackSpeed: Float? = null
     ): Int {
         val ctx = appContext ?: return -1
         val svc = service ?: return -2
@@ -1028,10 +1029,13 @@ object ShizukuController {
             val activePreset = ClickConfigStore.getActivePreset(ctx)
             val effectiveMode = executionMode ?: activePreset.executionMode
             val effectiveLoopCount = (presetLoopCount ?: activePreset.presetLoopCount).coerceIn(0, 9999)
+            val effectiveSpeed = (playbackSpeed ?: activePreset.playbackSpeed)
+                .coerceIn(RawMacroCodec.MIN_SPEED_MULTIPLIER, RawMacroCodec.MAX_SPEED_MULTIPLIER)
             if (targets == null && activePreset.isRawMacro) {
                 return startRawMacro(
                     rawMacroJson = activePreset.rawMacroJson,
-                    loopCount = effectiveLoopCount
+                    loopCount = effectiveLoopCount,
+                    speedMultiplier = effectiveSpeed
                 )
             }
             val parceled = ClickConfigStore.compileTargetsForExecution(
@@ -1041,7 +1045,8 @@ object ShizukuController {
                 executionMode = effectiveMode,
                 settings = settings,
                 screenW = metrics.widthPx,
-                screenH = metrics.heightPx
+                screenH = metrics.heightPx,
+                playbackSpeed = effectiveSpeed
             )
             if (parceled.isEmpty()) return -4
             val mode = svc.startClicking(
@@ -1083,11 +1088,12 @@ object ShizukuController {
 
     fun startRawMacro(
         rawMacroJson: String,
-        loopCount: Int = 0
+        loopCount: Int = 0,
+        speedMultiplier: Float = 1.0f
     ): Int {
         val ctx = appContext ?: return -1
         val svc = service ?: return -2
-        val plan = RawMacroCodec.buildPlaybackPlan(rawMacroJson) ?: return -4
+        val plan = RawMacroCodec.buildPlaybackPlan(rawMacroJson, speedMultiplier) ?: return -4
         return try {
             val snapshot = _engineSnapshot.value
             val settings = ClickConfigStore.loadSettings(ctx)
@@ -1178,7 +1184,8 @@ object ShizukuController {
     fun updateTargets(
         targets: List<ClickTarget>? = null,
         executionMode: ExecutionMode? = null,
-        presetLoopCount: Int? = null
+        presetLoopCount: Int? = null,
+        playbackSpeed: Float? = null
     ) {
         val ctx = appContext ?: return
         val svc = service ?: return
@@ -1189,6 +1196,8 @@ object ShizukuController {
             val activePreset = ClickConfigStore.getActivePreset(ctx)
             val effectiveMode = executionMode ?: activePreset.executionMode
             val effectiveLoopCount = (presetLoopCount ?: activePreset.presetLoopCount).coerceIn(0, 9999)
+            val effectiveSpeed = (playbackSpeed ?: activePreset.playbackSpeed)
+                .coerceIn(RawMacroCodec.MIN_SPEED_MULTIPLIER, RawMacroCodec.MAX_SPEED_MULTIPLIER)
             val parceled = ClickConfigStore.compileTargetsForExecution(
                 presets = presets,
                 activePreset = activePreset,
@@ -1196,7 +1205,8 @@ object ShizukuController {
                 executionMode = effectiveMode,
                 settings = settings,
                 screenW = metrics.widthPx,
-                screenH = metrics.heightPx
+                screenH = metrics.heightPx,
+                playbackSpeed = effectiveSpeed
             )
             svc.updateTargets(
                 parceled,

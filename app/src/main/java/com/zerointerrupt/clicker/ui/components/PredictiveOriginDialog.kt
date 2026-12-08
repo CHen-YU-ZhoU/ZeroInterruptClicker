@@ -225,11 +225,17 @@ fun PredictiveOriginDialog(
                 }
             }
             if (text != null) {
-                CompositionLocalProvider(
-                    LocalContentColor provides cs.onSurfaceVariant,
-                    LocalTextStyle provides MaterialTheme.typography.bodyMedium
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
                 ) {
-                    text()
+                    CompositionLocalProvider(
+                        LocalContentColor provides cs.onSurfaceVariant,
+                        LocalTextStyle provides MaterialTheme.typography.bodyMedium
+                    ) {
+                        text()
+                    }
                 }
             }
             if (dismissButton != null || confirmButton != null) {
@@ -586,16 +592,19 @@ private fun PredictiveOriginOverlayItem(
             val screenW = rootConstraints.maxWidth
             val screenH = rootConstraints.maxHeight
             val bottomInset = max(navBarBottomPx, imeBottomPx)
+            val isCompactLandscape = !isBottomSheet && screenW > screenH && screenH < with(density) { 540.dp.roundToPx() }
+            val effectiveVertMarginPx = if (isCompactLandscape) with(density) { 10.dp.roundToPx() } else dialogVertMarginPx
+            val effectiveMaxWidthPx = if (isCompactLandscape) with(density) { 460.dp.roundToPx() } else dialogMaxWidthPx
 
             val contentMaxW = if (isBottomSheet) {
-                min(screenW, dialogMaxWidthPx)
+                min(screenW, effectiveMaxWidthPx)
             } else {
-                min(screenW - dialogHorizMarginPx * 2, dialogMaxWidthPx).coerceAtLeast(1)
+                min(screenW - dialogHorizMarginPx * 2, effectiveMaxWidthPx).coerceAtLeast(1)
             }
             val contentMaxH = if (isBottomSheet) {
                 (screenH - statusBarTopPx).coerceAtLeast(1)
             } else {
-                (screenH - statusBarTopPx - bottomInset - dialogVertMarginPx * 2).coerceAtLeast(1)
+                (screenH - statusBarTopPx - bottomInset - effectiveVertMarginPx * 2).coerceAtLeast(1)
             }
             naturalRestWidthPx = contentMaxW
             naturalMaxHeightPx = contentMaxH
@@ -620,7 +629,7 @@ private fun PredictiveOriginOverlayItem(
                     (screenH - restH).toFloat()
                 } else {
                     val availH = screenH - statusBarTopPx - bottomInset
-                    statusBarTopPx + ((availH - restH) * 0.5f).coerceAtLeast(dialogVertMarginPx.toFloat())
+                    statusBarTopPx + ((availH - restH) * 0.5f).coerceAtLeast(effectiveVertMarginPx.toFloat())
                 }
                 val restRect = Rect(restLeft, restTop, restLeft + restW, restTop + restH)
                 latestLiveRect = restRect
@@ -638,7 +647,7 @@ private fun PredictiveOriginOverlayItem(
                     (screenH - restH).toFloat()
                 } else {
                     val availH = screenH - statusBarTopPx - bottomInset
-                    statusBarTopPx + ((availH - restH) * 0.5f).coerceAtLeast(dialogVertMarginPx.toFloat())
+                    statusBarTopPx + ((availH - restH) * 0.5f).coerceAtLeast(effectiveVertMarginPx.toFloat())
                 }
                 val restRect = Rect(restLeft, restTop, restLeft + restW, restTop + restH)
 

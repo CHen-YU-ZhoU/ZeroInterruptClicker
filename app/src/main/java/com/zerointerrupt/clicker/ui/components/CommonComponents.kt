@@ -1419,6 +1419,11 @@ fun BatchDeletePresetsDialog(
     )
 }
 
+private sealed interface FreezeTreeEntry {
+    data class Group(val groupName: String, val nodes: List<PresetTreeNode>) : FreezeTreeEntry
+    data class Single(val node: PresetTreeNode) : FreezeTreeEntry
+}
+
 @Composable
 fun PresetTreeFreezeDialog(
     presets: List<ClickPreset>,
@@ -1428,13 +1433,39 @@ fun PresetTreeFreezeDialog(
 ) {
     val cs = MaterialTheme.colorScheme
     val treeNodes = remember(presets) { buildPresetTree(presets) }
+    val treeEntries = remember(treeNodes) {
+        val entries = ArrayList<FreezeTreeEntry>()
+        val emittedGroups = HashSet<String>()
+        for (node in treeNodes) {
+            val g = node.preset.groupName.trim()
+            if (g.isNotEmpty()) {
+                if (emittedGroups.add(g)) {
+                    val members = treeNodes.filter { it.preset.groupName.trim() == g }
+                    entries += FreezeTreeEntry.Group(g, members)
+                }
+            } else {
+                entries += FreezeTreeEntry.Single(node)
+            }
+        }
+        entries
+    }
     var frozenIds by remember(presets) {
         mutableStateOf(presets.filter { it.isFrozen }.map { it.id }.toSet())
     }
+    var expandedGroups by remember(presets) { mutableStateOf(emptySet<String>()) }
     var expandedRoots by remember(presets) { mutableStateOf(emptySet<String>()) }
 
     fun toggleFrozen(id: String) {
         frozenIds = if (id in frozenIds) frozenIds - id else frozenIds + id
+    }
+
+    fun toggleGroupFrozen(memberIds: Set<String>) {
+        val allFrozen = memberIds.isNotEmpty() && memberIds.all { it in frozenIds }
+        frozenIds = if (allFrozen) frozenIds - memberIds else frozenIds + memberIds
+    }
+
+    fun toggleGroupExpanded(groupName: String) {
+        expandedGroups = if (groupName in expandedGroups) expandedGroups - groupName else expandedGroups + groupName
     }
 
     fun toggleExpanded(rootId: String) {
@@ -1447,7 +1478,7 @@ fun PresetTreeFreezeDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "冻结后的方案在方案页隐藏，悬浮窗切换时自动跳过且不占序号；嵌套子方案默认收起。",
+                    text = "冻结后的方案仍显示在方案页（左上角显示雪花标记），仅在悬浮窗切换时自动跳过且不占序号；方案组与嵌套子方案默认收起。",
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.onSurfaceVariant
                 )
@@ -1479,7 +1510,11 @@ fun PresetTreeFreezeDialog(
                         .heightIn(max = 320.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    treeNodes.forEach { node ->
+                    fun androidx.compose.foundation.lazy.LazyListScope.emitPresetNodeItems(
+                        node: PresetTreeNode,
+                        indentDp: Dp,
+                        childIndentDp: Dp
+                    ) {
                         val root = node.preset
                         val hasChildren = node.children.isNotEmpty()
                         val expanded = root.id in expandedRoots
@@ -1487,11 +1522,16 @@ fun PresetTreeFreezeDialog(
 
                         item(key = "root_${root.id}") {
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (rootFrozen) cs.secondaryContainer.copy(alpha = 0.55f) else cs.surfaceContainer,
+                                shape = RoundedCornerShape(if (indentDp > 0.dp) 12.dp else 14.dp),
+                                color = if (rootFrozen) {
+                                    cs.secondaryContainer.copy(alpha = if (indentDp > 0.dp) 0.45f else 0.55f)
+                                } else {
+                                    if (indentDp > 0.dp) cs.surfaceContainerHigh else cs.surfaceContainer
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .padding(start = indentDp)
+                                    .clip(RoundedCornerShape(if (indentDp > 0.dp) 12.dp else 14.dp))
                                     .clickable {
                                         if (hasChildren) toggleExpanded(root.id) else toggleFrozen(root.id)
                                     }
@@ -1499,7 +1539,7 @@ fun PresetTreeFreezeDialog(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(start = 6.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+                                        .padding(start = 6.dp, end = 10.dp, top = 5.dp, bottom = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
@@ -1522,7 +1562,7 @@ fun PresetTreeFreezeDialog(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = root.name,
-                                            style = MaterialTheme.typography.bodyMedium,
+                                            style = if (indentDp > 0.dp) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -1530,7 +1570,11 @@ fun PresetTreeFreezeDialog(
                                         val activeTag = if (root.id == activePresetId && !rootFrozen) " · 使用中" else ""
                                         val childTag = if (hasChildren) " · ${node.children.size} 个子方案" else ""
                                         Text(
-                                            text = "${root.targets.size} 步骤 · ${root.executionMode.label}$activeTag$childTag",
+                                            text = if (root.isRawMacro) {
+                                                "原始录宏$activeTag$childTag"
+                                            } else {
+                                                "${root.targets.size} 步骤 · ${root.executionMode.label}$activeTag$childTag"
+                                            },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = cs.onSurfaceVariant,
                                             maxLines = 1,
@@ -1564,7 +1608,7 @@ fun PresetTreeFreezeDialog(
                                     color = if (childFrozen) cs.secondaryContainer.copy(alpha = 0.45f) else cs.surfaceContainerHigh,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(start = 24.dp)
+                                        .padding(start = childIndentDp)
                                         .clip(RoundedCornerShape(12.dp))
                                         .clickable { toggleFrozen(child.id) }
                                 ) {
@@ -1602,6 +1646,106 @@ fun PresetTreeFreezeDialog(
                                         )
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    treeEntries.forEach { entry ->
+                        when (entry) {
+                            is FreezeTreeEntry.Group -> {
+                                val groupName = entry.groupName
+                                val memberIds = entry.nodes.map { it.preset.id }.toSet()
+                                val frozenInGroup = memberIds.count { it in frozenIds }
+                                val allFrozen = memberIds.isNotEmpty() && frozenInGroup == memberIds.size
+                                val partFrozen = frozenInGroup > 0 && !allFrozen
+                                val groupExpanded = groupName in expandedGroups
+
+                                item(key = "group_$groupName") {
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = if (allFrozen) cs.secondaryContainer.copy(alpha = 0.55f) else cs.surfaceContainer,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable { toggleGroupExpanded(groupName) }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 6.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            IconButton(
+                                                onClick = { toggleGroupExpanded(groupName) },
+                                                modifier = Modifier.size(30.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (groupExpanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowRight,
+                                                    contentDescription = if (groupExpanded) "收起方案组" else "展开方案组",
+                                                    modifier = Modifier.size(18.dp),
+                                                    tint = cs.onSurfaceVariant
+                                                )
+                                            }
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_layers),
+                                                contentDescription = null,
+                                                tint = cs.primary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = groupName,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                val partTag = if (partFrozen) " · 已冻结 $frozenInGroup/${entry.nodes.size}" else ""
+                                                Text(
+                                                    text = "方案组 · ${entry.nodes.size} 个方案$partTag",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = cs.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            FilterChip(
+                                                selected = allFrozen,
+                                                onClick = { toggleGroupFrozen(memberIds) },
+                                                label = {
+                                                    Text(
+                                                        text = when {
+                                                            allFrozen -> "已冻结"
+                                                            partFrozen -> "部分冻结"
+                                                            else -> "正常"
+                                                        },
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (groupExpanded) {
+                                    entry.nodes.forEach { memberNode ->
+                                        emitPresetNodeItems(
+                                            node = memberNode,
+                                            indentDp = 20.dp,
+                                            childIndentDp = 38.dp
+                                        )
+                                    }
+                                }
+                            }
+
+                            is FreezeTreeEntry.Single -> {
+                                emitPresetNodeItems(
+                                    node = entry.node,
+                                    indentDp = 0.dp,
+                                    childIndentDp = 24.dp
+                                )
                             }
                         }
                     }
@@ -1712,10 +1856,8 @@ fun TargetEditDialog(
 
     val canSave = actionType != ActionType.SUB_PRESET || refPresetId.isNotBlank()
 
-    PredictiveOriginDialog(
-        visible = true,
+    AlertDialog(
         onDismissRequest = onDismiss,
-        originRect = originRect,
         title = {
             Text(
                 text = if (initial != null) "编辑步骤 ${initial.index}" else "新增步骤",
@@ -1725,7 +1867,7 @@ fun TargetEditDialog(
         text = {
             Column(
                 modifier = Modifier
-                    .heightIn(max = 440.dp)
+                    .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -2056,7 +2198,6 @@ fun TargetEditDialog(
             }
         },
         confirmButton = {
-            val dismiss = LocalPopupDismiss.current ?: onDismiss
             Button(
                 enabled = canSave,
                 onClick = {
@@ -2098,13 +2239,12 @@ fun TargetEditDialog(
                         subDur,
                         triggerTargetZone
                     )
-                    dismiss()
+                    onDismiss()
                 }
             ) { Text("保存") }
         },
         dismissButton = {
-            val dismiss = LocalPopupDismiss.current ?: onDismiss
-            TextButton(onClick = dismiss) { Text("取消") }
+            TextButton(onClick = onDismiss) { Text("取消") }
         }
     )
 }

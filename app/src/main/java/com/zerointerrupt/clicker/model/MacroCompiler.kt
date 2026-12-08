@@ -127,7 +127,9 @@ object MacroCompiler {
         existingPresets: List<ClickPreset>,
         fallbackScreenW: Int,
         fallbackScreenH: Int,
-        microJitter: Boolean = true
+        microJitter: Boolean = true,
+        speedMultiplier: Float = 1.0f,
+        trimEdgeBlank: Boolean = true
     ): MacroCompiledPlan? {
         if (rawJson.isBlank()) return null
         val obj = try {
@@ -138,6 +140,12 @@ object MacroCompiler {
         val screenW = obj.optInt("screenW", fallbackScreenW).coerceAtLeast(1)
         val screenH = obj.optInt("screenH", fallbackScreenH).coerceAtLeast(1)
         val arr = obj.optJSONArray("strokes") ?: return null
+        val speed = speedMultiplier.coerceIn(
+            RawMacroCodec.MIN_SPEED_MULTIPLIER,
+            RawMacroCodec.MAX_SPEED_MULTIPLIER
+        ).toDouble()
+        val rawTailBlankMs = obj.optLong("tailBlankMs", 0L).coerceAtLeast(0L)
+        val preservedTailGapMs = if (trimEdgeBlank) 0L else (rawTailBlankMs / speed).roundToLong().coerceAtLeast(0L)
 
         val strokes = mutableListOf<MacroRecordedStroke>()
         for (i in 0 until arr.length()) {
@@ -172,7 +180,9 @@ object MacroCompiler {
             baseNumber = baseNum,
             screenW = screenW,
             screenH = screenH,
-            microJitter = microJitter
+            microJitter = microJitter,
+            speedMultiplier = speed,
+            preservedTailGapMs = preservedTailGapMs
         )
     }
 
@@ -184,22 +194,27 @@ object MacroCompiler {
         baseNumber: Int,
         screenW: Int,
         screenH: Int,
-        microJitter: Boolean
+        microJitter: Boolean,
+        speedMultiplier: Double = 1.0,
+        preservedTailGapMs: Long = 0L
     ): MacroCompiledPlan? {
         val sortedStrokes = strokes.sortedBy { it.downMs }
         val minStart = sortedStrokes.minOf { it.downMs }
+        fun scaleMs(ms: Long): Long = (ms.coerceAtLeast(0L) / speedMultiplier).roundToLong().coerceAtLeast(0L)
         val normalized = sortedStrokes.map { s ->
+            val scaledDown = scaleMs(s.downMs - minStart)
+            val scaledUp = scaleMs(s.upMs - minStart).coerceAtLeast(scaledDown + 8L)
             val shiftedPts = s.points.map { p ->
-                p.copy(tMs = (p.tMs - minStart).coerceAtLeast(0L))
+                p.copy(tMs = scaleMs(p.tMs - minStart).coerceIn(scaledDown, scaledUp))
             }
             s.copy(
-                downMs = (s.downMs - minStart).coerceAtLeast(0L),
-                upMs = (s.upMs - minStart).coerceAtLeast((s.downMs - minStart) + 8L),
+                downMs = scaledDown,
+                upMs = scaledUp,
                 points = shiftedPts
             )
         }
 
-        val totalDurationMs = normalized.maxOf { it.upMs }.coerceAtLeast(8L)
+        val totalDurationMs = (normalized.maxOf { it.upMs } + preservedTailGapMs).coerceAtLeast(8L)
         val primitives = mutableListOf<PrimitiveSeg>()
         for (stroke in normalized) {
             primitives += classifyStroke(stroke)
@@ -215,9 +230,12 @@ object MacroCompiler {
         val packedBlocks = packPeriodicConcurrentBursts(blocks)
         val finalBlocks = foldSequentialStationaryRepeats(packedBlocks)
 
-        // Ensure macro tail does not default to 0ms unwanted carry unless user manually configures 0ms
+        // Ensure macro tail preserves un-trimmed tail gap if requested, or defaults cleanly
         finalBlocks.lastOrNull()?.let { last ->
-            if (last.gapAfterMs <= 0L) {
+            if (preservedTailGapMs > 0L) {
+                last.gapAfterMs = (last.gapAfterMs + preservedTailGapMs)
+                    .coerceIn(ClickTarget.MIN_STAGE_GAP_MS, ClickTarget.MAX_INTERVAL_MS)
+            } else if (last.gapAfterMs <= 0L) {
                 last.gapAfterMs = DEFAULT_TAIL_GAP_MS
             }
         }
@@ -341,6 +359,7 @@ object MacroCompiler {
             id = "macro_main",
             name = mainName,
             executionMode = ExecutionMode.SEQUENTIAL,
+            presetLoopCount = 1,
             isRecordedMacro = true,
             targets = mainTargets
         )

@@ -174,7 +174,7 @@ fun LogSegmentedRow(
     isFirst: Boolean,
     isLast: Boolean,
     onSelect: () -> Unit,
-    onDelete: () -> Unit,
+    onDelete: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     listState: LazyListState? = null,
     listIndex: Int = -1,
@@ -459,11 +459,11 @@ fun LogSegmentedRow(
                     .draggable(
                         state = draggableState,
                         orientation = Orientation.Horizontal,
-                        enabled = !isDismissing,
+                        enabled = onDelete != null && !isDismissing,
                         onDragStopped = { velocity ->
                             val cur = offsetX.value
                             val absCur = abs(cur)
-                            val shouldDismiss = cardWidthPx > 0 && (
+                            val shouldDismiss = onDelete != null && cardWidthPx > 0 && (
                                 absCur >= thresholdPx ||
                                     (absCur >= cardWidthPx * 0.28f && sign(velocity) == sign(cur) && abs(velocity) > 1300f)
                                 )
@@ -475,7 +475,7 @@ fun LogSegmentedRow(
                                         targetValue = target,
                                         animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
                                     )
-                                    onDelete()
+                                    onDelete?.invoke()
                                 } else {
                                     offsetX.animateTo(
                                         targetValue = 0f,

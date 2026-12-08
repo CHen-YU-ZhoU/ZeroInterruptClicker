@@ -238,11 +238,13 @@ data class ClickPreset(
     var name: String,
     var executionMode: ExecutionMode = ExecutionMode.CONCURRENT,
     var presetLoopCount: Int = 0,
+    var playbackSpeed: Float = 1.0f,
     var isFrozen: Boolean = false,
     var parentPresetId: String = "",
     var isRecordedMacro: Boolean = false,
     var isRawMacro: Boolean = false,
     var rawMacroJson: String = "",
+    var groupName: String = "",
     val targets: MutableList<ClickTarget> = mutableListOf()
 )
 
@@ -251,7 +253,9 @@ data class RawMacroSummary(
     val pointCount: Int,
     val totalDurationMs: Long,
     val screenW: Int,
-    val screenH: Int
+    val screenH: Int,
+    val leadBlankMs: Long = 0L,
+    val tailBlankMs: Long = 0L
 )
 
 class RawMacroPlaybackPlan(
@@ -276,7 +280,25 @@ object RawMacroCodec {
         val normY: Float
     )
 
-    fun normalizeRawJson(rawJson: String, fallbackW: Int, fallbackH: Int): String {
+    const val MIN_SPEED_MULTIPLIER = 0.25f
+    const val MAX_SPEED_MULTIPLIER = 4.0f
+
+    fun normalizeRawJson(rawJson: String, fallbackW: Int, fallbackH: Int): String =
+        transformRawJson(
+            rawJson = rawJson,
+            speedMultiplier = 1.0f,
+            trimEdgeBlank = true,
+            fallbackW = fallbackW,
+            fallbackH = fallbackH
+        )
+
+    fun transformRawJson(
+        rawJson: String,
+        speedMultiplier: Float = 1.0f,
+        trimEdgeBlank: Boolean = true,
+        fallbackW: Int = 1080,
+        fallbackH: Int = 2400
+    ): String {
         if (rawJson.isBlank()) return ""
         val root = try {
             JSONObject(rawJson)
@@ -286,6 +308,8 @@ object RawMacroCodec {
         val screenW = root.optInt("screenW", fallbackW).coerceAtLeast(1)
         val screenH = root.optInt("screenH", fallbackH).coerceAtLeast(1)
         val strokesArr = root.optJSONArray("strokes") ?: return ""
+        val speed = speedMultiplier.coerceIn(MIN_SPEED_MULTIPLIER, MAX_SPEED_MULTIPLIER).toDouble()
+        fun scaleMs(ms: Long): Long = Math.round(ms.coerceAtLeast(0L) / speed).coerceAtLeast(0L)
 
         var minDownMs = Long.MAX_VALUE
         val validIndices = mutableListOf<Int>()
@@ -299,19 +323,28 @@ object RawMacroCodec {
         }
         if (validIndices.isEmpty()) return ""
         val baseOffset = if (minDownMs == Long.MAX_VALUE) 0L else minDownMs
+        val origLeadBlank = root.optLong("leadBlankMs", 0L).coerceAtLeast(0L)
+        val origTailBlank = root.optLong("tailBlankMs", 0L).coerceAtLeast(0L)
+        val leadShiftMs = if (trimEdgeBlank) 0L else scaleMs(origLeadBlank + baseOffset)
+        val tailPadMs = if (trimEdgeBlank) 0L else scaleMs(origTailBlank)
 
         val normalizedStrokes = JSONArray()
+        var maxUpMs = 0L
         validIndices.forEachIndexed { seqIdx, origIdx ->
             val sObj = strokesArr.getJSONObject(origIdx)
             val pts = sObj.getJSONArray("points")
             val firstPt = pts.getJSONObject(0)
-            val downMs = (sObj.optLong("downMs", firstPt.optLong("t", 0L)) - baseOffset).coerceAtLeast(0L)
+            val rawDown = (sObj.optLong("downMs", firstPt.optLong("t", 0L)) - baseOffset).coerceAtLeast(0L)
             val lastPt = pts.getJSONObject(pts.length() - 1)
-            val upMs = (sObj.optLong("upMs", lastPt.optLong("t", downMs)) - baseOffset).coerceAtLeast(downMs + 8L)
+            val rawUp = (sObj.optLong("upMs", lastPt.optLong("t", rawDown)) - baseOffset).coerceAtLeast(rawDown + 8L)
+            val downMs = leadShiftMs + scaleMs(rawDown)
+            val upMs = (leadShiftMs + scaleMs(rawUp)).coerceAtLeast(downMs + 8L)
+            if (upMs > maxUpMs) maxUpMs = upMs
             val normPts = JSONArray()
             for (j in 0 until pts.length()) {
                 val pObj = pts.optJSONObject(j) ?: continue
-                val t = (pObj.optLong("t", downMs + baseOffset) - baseOffset).coerceIn(downMs, upMs)
+                val rawT = (pObj.optLong("t", rawDown + baseOffset) - baseOffset).coerceAtLeast(0L)
+                val t = (leadShiftMs + scaleMs(rawT)).coerceIn(downMs, upMs)
                 normPts.put(
                     JSONObject().apply {
                         put("t", t)
@@ -329,9 +362,13 @@ object RawMacroCodec {
                 }
             )
         }
+        val totalCycleMs = (maxUpMs + tailPadMs).coerceAtLeast(8L)
         return JSONObject().apply {
             put("screenW", screenW)
             put("screenH", screenH)
+            if (!trimEdgeBlank && leadShiftMs > 0L) put("leadBlankMs", leadShiftMs)
+            if (!trimEdgeBlank && tailPadMs > 0L) put("tailBlankMs", tailPadMs)
+            if (totalCycleMs > maxUpMs) put("totalCycleMs", totalCycleMs)
             put("strokes", normalizedStrokes)
         }.toString()
     }
@@ -360,12 +397,17 @@ object RawMacroCodec {
             if (upMs > maxUpMs) maxUpMs = upMs
         }
         if (strokeCount == 0) return null
+        val leadBlankMs = root.optLong("leadBlankMs", 0L).coerceAtLeast(0L)
+        val tailBlankMs = root.optLong("tailBlankMs", 0L).coerceAtLeast(0L)
+        val totalCycleMs = root.optLong("totalCycleMs", maxUpMs).coerceAtLeast(maxUpMs)
         return RawMacroSummary(
             strokeCount = strokeCount,
             pointCount = pointCount,
-            totalDurationMs = maxUpMs.coerceAtLeast(8L),
+            totalDurationMs = totalCycleMs.coerceAtLeast(8L),
             screenW = screenW,
-            screenH = screenH
+            screenH = screenH,
+            leadBlankMs = leadBlankMs,
+            tailBlankMs = tailBlankMs
         )
     }
 
@@ -405,13 +447,20 @@ object RawMacroCodec {
         return result
     }
 
-    fun buildPlaybackPlan(rawJson: String): RawMacroPlaybackPlan? {
+    fun buildPlaybackPlan(
+        rawJson: String,
+        speedMultiplier: Float = 1.0f
+    ): RawMacroPlaybackPlan? {
         if (rawJson.isBlank()) return null
         val root = try {
             JSONObject(rawJson)
         } catch (_: Throwable) {
             return null
         }
+        val speed = speedMultiplier.coerceIn(MIN_SPEED_MULTIPLIER, MAX_SPEED_MULTIPLIER).toDouble()
+        fun scaleMs(ms: Long): Long =
+            if (kotlin.math.abs(speed - 1.0) < 0.001) ms.coerceAtLeast(0L)
+            else Math.round(ms.coerceAtLeast(0L) / speed).coerceAtLeast(0L)
         val maxX = max(1, root.optInt("screenW", 1080) - 1).toFloat()
         val maxY = max(1, root.optInt("screenH", 2400) - 1).toFloat()
         val strokesArr = root.optJSONArray("strokes") ?: return null
@@ -424,9 +473,11 @@ object RawMacroCodec {
             if (pts.length() == 0) continue
             val fingerId = i + 1
             val firstPt = pts.optJSONObject(0) ?: continue
-            val downMs = sObj.optLong("downMs", firstPt.optLong("t", 0L)).coerceAtLeast(0L)
+            val rawDownMs = sObj.optLong("downMs", firstPt.optLong("t", 0L)).coerceAtLeast(0L)
             val lastPt = pts.optJSONObject(pts.length() - 1) ?: firstPt
-            val upMs = sObj.optLong("upMs", lastPt.optLong("t", downMs + 8L)).coerceAtLeast(downMs + 8L)
+            val rawUpMs = sObj.optLong("upMs", lastPt.optLong("t", rawDownMs + 8L)).coerceAtLeast(rawDownMs + 8L)
+            val downMs = scaleMs(rawDownMs)
+            val upMs = scaleMs(rawUpMs).coerceAtLeast(downMs + 8L)
             if (upMs > maxUpMs) maxUpMs = upMs
 
             val startNx = (firstPt.optDouble("x", 0.0).toFloat() / maxX).coerceIn(0f, 1f)
@@ -437,7 +488,7 @@ object RawMacroCodec {
             var prevNy = startNy
             for (j in 1 until pts.length()) {
                 val pObj = pts.optJSONObject(j) ?: continue
-                val t = pObj.optLong("t", downMs).coerceIn(downMs, upMs)
+                val t = scaleMs(pObj.optLong("t", rawDownMs)).coerceIn(downMs, upMs)
                 val nx = (pObj.optDouble("x", 0.0).toFloat() / maxX).coerceIn(0f, 1f)
                 val ny = (pObj.optDouble("y", 0.0).toFloat() / maxY).coerceIn(0f, 1f)
                 if (nx != prevNx || ny != prevNy) {
@@ -465,13 +516,18 @@ object RawMacroCodec {
             normXs[i] = e.normX
             normYs[i] = e.normY
         }
+        val totalCycleMs = if (root.has("totalCycleMs")) {
+            scaleMs(root.optLong("totalCycleMs", 0L)).coerceAtLeast(maxUpMs)
+        } else {
+            maxUpMs
+        }
         return RawMacroPlaybackPlan(
             timesMs = timesMs,
             fingerIds = fingerIds,
             eventKinds = eventKinds,
             normXs = normXs,
             normYs = normYs,
-            totalDurationMs = maxUpMs.coerceAtLeast(8L)
+            totalDurationMs = totalCycleMs.coerceAtLeast(8L)
         )
     }
 }
@@ -566,6 +622,7 @@ object ClickConfigStore {
     private const val KEY_TARGETS = "saved_targets_json"
     private const val KEY_PRESETS_JSON = "saved_presets_json"
     private const val KEY_ACTIVE_PRESET_ID = "active_preset_id"
+    private const val KEY_OVERLAY_SWITCH_GROUP = "overlay_switch_group"
     private const val DEFAULT_PRESET_ID = "preset_1"
 
     private const val KEY_DEFAULT_INTERVAL = "default_interval_ms"
@@ -909,6 +966,9 @@ object ClickConfigStore {
             val execMode = ExecutionMode.fromCode(obj.optInt("executionMode", 0))
             val loopCount = obj.optInt("presetLoopCount", 0)
                 .coerceIn(ClickTarget.MIN_REPEAT_COUNT, ClickTarget.MAX_REPEAT_COUNT)
+            val playbackSpeed = obj.optDouble("playbackSpeed", 1.0).toFloat()
+                .let { if (it.isNaN() || it.isInfinite()) 1.0f else it }
+                .coerceIn(RawMacroCodec.MIN_SPEED_MULTIPLIER, RawMacroCodec.MAX_SPEED_MULTIPLIER)
             var frozen = if (obj.has("isFrozen")) obj.optBoolean("isFrozen", false) else false
             if (!obj.has("isFrozen") && name.trimStart().startsWith("#")) {
                 name = name.trimStart().dropWhile { it == '#' }.trimStart().ifEmpty { "方案 ${i + 1}" }
@@ -916,6 +976,7 @@ object ClickConfigStore {
                 migratedLegacyFrozen = true
             }
             val parentId = obj.optString("parentPresetId", "")
+            val groupName = obj.optString("groupName", "").trim()
             val isRecorded = obj.optBoolean("isRecordedMacro", false)
             val isRaw = obj.optBoolean("isRawMacro", false)
             var rawJson = obj.optString("rawMacroJson", "")
@@ -939,11 +1000,13 @@ object ClickConfigStore {
                 name = name,
                 executionMode = execMode,
                 presetLoopCount = loopCount,
+                playbackSpeed = playbackSpeed,
                 isFrozen = frozen,
                 parentPresetId = parentId,
                 isRecordedMacro = isRecorded,
                 isRawMacro = isRaw,
                 rawMacroJson = rawJson,
+                groupName = groupName,
                 targets = targets
             )
         }
@@ -990,6 +1053,12 @@ object ClickConfigStore {
 
         if (parsed.isNotEmpty()) {
             var changed = migratedLegacyFrozen || migratedFromSp
+            val normalized = normalizeGroupedOrder(parsed)
+            if (normalized.map { it.id } != parsed.map { it.id }) {
+                parsed.clear()
+                parsed.addAll(normalized)
+                changed = true
+            }
             if (!prefs.getBoolean(KEY_MIGRATED_CONCURRENT_ZERO, false)) {
                 for (p in parsed) {
                     if (p.executionMode == ExecutionMode.CONCURRENT) {
@@ -1022,6 +1091,29 @@ object ClickConfigStore {
         return initialList
     }
 
+    /**
+     * Automatically reorders presets so members of the same non-blank group always sit contiguously
+     * in their original relative order, with no other group's presets interleaved between them.
+     */
+    fun normalizeGroupedOrder(presets: List<ClickPreset>): MutableList<ClickPreset> {
+        if (presets.size <= 1) return presets.toMutableList()
+        val result = ArrayList<ClickPreset>(presets.size)
+        val emittedGroups = HashSet<String>()
+        for (preset in presets) {
+            val g = preset.groupName.trim()
+            if (g.isEmpty()) {
+                result.add(preset)
+            } else if (emittedGroups.add(g)) {
+                for (member in presets) {
+                    if (member.groupName.trim() == g) {
+                        result.add(member)
+                    }
+                }
+            }
+        }
+        return result
+    }
+
     private fun persistPresetsInternal(
         context: Context,
         presets: List<ClickPreset>,
@@ -1031,7 +1123,7 @@ object ClickConfigStore {
             val safeList = if (presets.isEmpty()) {
                 listOf(ClickPreset(id = DEFAULT_PRESET_ID, name = "方案 1"))
             } else {
-                presets
+                normalizeGroupedOrder(presets)
             }
             val active = safeList.firstOrNull { it.id == activePresetId } ?: safeList.first()
             val array = JSONArray()
@@ -1051,9 +1143,18 @@ object ClickConfigStore {
                     put("name", preset.name)
                     put("executionMode", preset.executionMode.code)
                     put("presetLoopCount", preset.presetLoopCount.coerceIn(ClickTarget.MIN_REPEAT_COUNT, ClickTarget.MAX_REPEAT_COUNT))
+                    val safeSpeed = preset.playbackSpeed
+                        .let { if (it.isNaN() || it.isInfinite()) 1.0f else it }
+                        .coerceIn(RawMacroCodec.MIN_SPEED_MULTIPLIER, RawMacroCodec.MAX_SPEED_MULTIPLIER)
+                    if (kotlin.math.abs(safeSpeed - 1.0f) > 0.001f) {
+                        put("playbackSpeed", safeSpeed.toDouble())
+                    }
                     put("isFrozen", preset.isFrozen)
                     if (preset.parentPresetId.isNotBlank()) {
                         put("parentPresetId", preset.parentPresetId)
+                    }
+                    if (preset.groupName.isNotBlank()) {
+                        put("groupName", preset.groupName)
                     }
                     if (preset.isRecordedMacro) {
                         put("isRecordedMacro", true)
@@ -1089,9 +1190,8 @@ object ClickConfigStore {
         val presets = loadPresets(context)
         val savedId = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .getString(KEY_ACTIVE_PRESET_ID, DEFAULT_PRESET_ID)
-        val resolved = presets.firstOrNull { it.id == savedId && !it.isFrozen }
+        val resolved = presets.firstOrNull { it.id == savedId }
             ?: presets.firstOrNull { !it.isFrozen }
-            ?: presets.firstOrNull { it.id == savedId }
             ?: presets.first()
         if (resolved.id != savedId) {
             context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
@@ -1107,12 +1207,38 @@ object ClickConfigStore {
         return presets.firstOrNull { it.id == activeId } ?: presets.first()
     }
 
+    fun getOverlaySwitchGroup(context: Context): String {
+        return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_OVERLAY_SWITCH_GROUP, "")
+            ?.trim()
+            .orEmpty()
+    }
+
+    fun setOverlaySwitchGroup(context: Context, groupName: String) {
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_OVERLAY_SWITCH_GROUP, groupName.trim())
+            .apply()
+    }
+
+    fun getSwitchablePresets(
+        context: Context,
+        presets: List<ClickPreset> = loadPresets(context)
+    ): List<ClickPreset> {
+        val groupFilter = getOverlaySwitchGroup(context)
+        return if (groupFilter.isEmpty()) {
+            presets.filter { !it.isFrozen }
+        } else {
+            presets.filter { !it.isFrozen && it.groupName.trim() == groupFilter }
+        }
+    }
+
     fun getActivePresetIndexAndTotal(context: Context): Pair<Int, Int> {
         val presets = loadPresets(context)
-        val switchable = presets.filter { !it.isFrozen }
-        if (switchable.isEmpty()) return Pair(0, 1)
+        val switchable = getSwitchablePresets(context, presets)
+        if (switchable.isEmpty()) return Pair(-1, 0)
         val activeId = getActivePresetId(context)
-        val idx = switchable.indexOfFirst { it.id == activeId }.coerceAtLeast(0)
+        val idx = switchable.indexOfFirst { it.id == activeId }
         return Pair(idx, switchable.size)
     }
 
@@ -1126,7 +1252,7 @@ object ClickConfigStore {
                 if (n > maxNum) maxNum = n
             }
         }
-        val topLevelCount = presets.count { it.parentPresetId.isBlank() && !it.isFrozen }
+        val topLevelCount = presets.count { it.parentPresetId.isBlank() }
         return max(maxNum + 1, topLevelCount + 1)
     }
 
@@ -1143,11 +1269,13 @@ object ClickConfigStore {
         initialTargets: List<ClickTarget> = emptyList(),
         executionMode: ExecutionMode = ExecutionMode.CONCURRENT,
         presetLoopCount: Int = 0,
+        playbackSpeed: Float = 1.0f,
         isFrozen: Boolean = false,
         parentPresetId: String = "",
         isRecordedMacro: Boolean = false,
         isRawMacro: Boolean = false,
         rawMacroJson: String = "",
+        groupName: String = "",
         activate: Boolean = true
     ): ClickPreset {
         val presets = loadPresets(context)
@@ -1167,11 +1295,13 @@ object ClickConfigStore {
             name = cleanName,
             executionMode = executionMode,
             presetLoopCount = presetLoopCount.coerceIn(ClickTarget.MIN_REPEAT_COUNT, ClickTarget.MAX_REPEAT_COUNT),
+            playbackSpeed = playbackSpeed.coerceIn(RawMacroCodec.MIN_SPEED_MULTIPLIER, RawMacroCodec.MAX_SPEED_MULTIPLIER),
             isFrozen = isFrozen,
             parentPresetId = parentPresetId,
             isRecordedMacro = isRecordedMacro,
             isRawMacro = isRawMacro,
             rawMacroJson = rawMacroJson,
+            groupName = groupName.trim(),
             targets = copiedTargets
         )
         presets += created
@@ -1226,6 +1356,7 @@ object ClickConfigStore {
             name = mainPreset.name.trim().ifEmpty { "方案 ${nextMainPresetNumber(presets)}" },
             executionMode = mainPreset.executionMode,
             presetLoopCount = mainPreset.presetLoopCount.coerceIn(ClickTarget.MIN_REPEAT_COUNT, ClickTarget.MAX_REPEAT_COUNT),
+            playbackSpeed = mainPreset.playbackSpeed.coerceIn(RawMacroCodec.MIN_SPEED_MULTIPLIER, RawMacroCodec.MAX_SPEED_MULTIPLIER),
             isFrozen = false,
             parentPresetId = "",
             isRecordedMacro = mainPreset.isRecordedMacro,
@@ -1269,6 +1400,91 @@ object ClickConfigStore {
         return true
     }
 
+    fun setPresetGroup(context: Context, presetId: String, groupName: String): Boolean {
+        val presets = loadPresets(context)
+        val target = presets.firstOrNull { it.id == presetId } ?: return false
+        val clean = groupName.trim().take(24)
+        if (target.groupName != clean) {
+            target.groupName = clean
+            persistPresetsInternal(context, presets, getActivePresetId(context))
+        }
+        return true
+    }
+
+    fun renamePresetGroup(context: Context, oldName: String, newName: String): Int {
+        val cleanOld = oldName.trim()
+        val cleanNew = newName.trim().take(24)
+        if (cleanOld.isEmpty() || cleanNew.isEmpty() || cleanOld == cleanNew) return 0
+        val presets = loadPresets(context)
+        var changed = 0
+        for (p in presets) {
+            if (p.groupName == cleanOld) {
+                p.groupName = cleanNew
+                changed++
+            }
+        }
+        if (changed > 0) {
+            persistPresetsInternal(context, presets, getActivePresetId(context))
+        }
+        return changed
+    }
+
+    fun deletePresetGroup(context: Context, groupName: String): Int {
+        val clean = groupName.trim()
+        if (clean.isEmpty()) return 0
+        val presets = loadPresets(context)
+        var changed = 0
+        for (p in presets) {
+            if (p.groupName == clean) {
+                p.groupName = ""
+                changed++
+            }
+        }
+        if (changed > 0) {
+            persistPresetsInternal(context, presets, getActivePresetId(context))
+        }
+        return changed
+    }
+
+    fun restorePresetsSnapshot(
+        context: Context,
+        snapshotPresets: List<ClickPreset>,
+        snapshotActiveId: String
+    ): Boolean {
+        if (snapshotPresets.isEmpty()) return false
+        val cloned = snapshotPresets.map { p ->
+            p.copy(targets = p.targets.map { it.copy() }.toMutableList())
+        }
+        persistPresetsInternal(context, cloned, snapshotActiveId)
+        return true
+    }
+
+    fun setPresetPlaybackSpeed(
+        context: Context,
+        presetId: String,
+        speedMultiplier: Float
+    ): Boolean {
+        val safeSpeed = speedMultiplier
+            .let { if (it.isNaN() || it.isInfinite()) 1.0f else it }
+            .coerceIn(RawMacroCodec.MIN_SPEED_MULTIPLIER, RawMacroCodec.MAX_SPEED_MULTIPLIER)
+        val presets = loadPresets(context)
+        val target = presets.firstOrNull { it.id == presetId } ?: return false
+        if (kotlin.math.abs(target.playbackSpeed - safeSpeed) < 0.001f) {
+            return true
+        }
+        target.playbackSpeed = safeSpeed
+        persistPresetsInternal(context, presets, getActivePresetId(context))
+        return true
+    }
+
+    fun applySpeedToPreset(
+        context: Context,
+        presetId: String,
+        speedMultiplier: Float,
+        @Suppress("UNUSED_PARAMETER") screenW: Int,
+        @Suppress("UNUSED_PARAMETER") screenH: Int
+    ): Boolean = setPresetPlaybackSpeed(context, presetId, speedMultiplier)
+
     fun setPresetExecutionMode(context: Context, presetId: String, mode: ExecutionMode): Boolean {
         val presets = loadPresets(context)
         val target = presets.firstOrNull { it.id == presetId } ?: return false
@@ -1276,6 +1492,9 @@ object ClickConfigStore {
             if (mode == ExecutionMode.SEQUENTIAL) {
                 for (t in target.targets) {
                     if (t.repeatCount == 0) t.repeatCount = 1
+                }
+                if (target.presetLoopCount == 0) {
+                    target.presetLoopCount = 1
                 }
             } else {
                 for (t in target.targets) {
@@ -1379,19 +1598,63 @@ object ClickConfigStore {
         executionMode: ExecutionMode,
         settings: ClickGlobalSettings,
         screenW: Int,
-        screenH: Int
+        screenH: Int,
+        playbackSpeed: Float = activePreset.playbackSpeed
     ): StageCompileOutput {
         val rawTargets = liveOverrideTargets ?: activePreset.targets
         val globalIntervalMs = settings.defaultIntervalMs.coerceIn(ClickTarget.MIN_INTERVAL_MS, ClickTarget.MAX_INTERVAL_MS)
         val globalPressMs = settings.defaultPressDurationMs.coerceIn(ClickTarget.MIN_PRESS_MS, ClickTarget.MAX_PRESS_MS)
+        val speed = playbackSpeed
+            .let { if (it.isNaN() || it.isInfinite()) 1.0f else it }
+            .coerceIn(RawMacroCodec.MIN_SPEED_MULTIPLIER, RawMacroCodec.MAX_SPEED_MULTIPLIER)
+            .toDouble()
+        val applySpeedScaling = executionMode == ExecutionMode.SEQUENTIAL && kotlin.math.abs(speed - 1.0) > 0.001
+        fun scaleMs(ms: Long, minVal: Long, maxVal: Long): Long {
+            if (!applySpeedScaling) return ms.coerceIn(minVal, maxVal)
+            if (ms <= 0L) return 0L.coerceIn(minVal, maxVal)
+            return Math.round(ms / speed).coerceIn(minVal, maxVal)
+        }
 
-        fun resolveSingle(src: ClickTarget): ClickTarget {
+        fun resolveSingle(src: ClickTarget, isSeqStage: Boolean): ClickTarget {
             val copy = src.copy()
             copy.remapToScreen(screenW, screenH)
-            return if (copy.actionType == ActionType.TAP) {
+            val resolved = if (copy.actionType == ActionType.TAP) {
                 copy.copy(intervalMs = globalIntervalMs, pressDurationMs = globalPressMs)
             } else {
                 copy
+            }
+            if (!applySpeedScaling) return resolved
+            return when (resolved.actionType) {
+                ActionType.SWIPE -> resolved.copy(
+                    swipeDurationMs = scaleMs(resolved.swipeDurationMs, ClickTarget.MIN_SWIPE_MS, ClickTarget.MAX_SWIPE_MS),
+                    intervalMs = if (resolved.intervalMs > 0L) {
+                        scaleMs(
+                            resolved.intervalMs,
+                            if (isSeqStage) ClickTarget.MIN_STAGE_GAP_MS else ClickTarget.MIN_INTERVAL_MS,
+                            ClickTarget.MAX_INTERVAL_MS
+                        )
+                    } else 0L
+                )
+                ActionType.HOLD -> resolved.copy(
+                    pressDurationMs = scaleMs(resolved.pressDurationMs, ClickTarget.MIN_PRESS_MS, ClickTarget.MAX_PRESS_MS),
+                    intervalMs = if (resolved.intervalMs > 0L) {
+                        scaleMs(
+                            resolved.intervalMs,
+                            if (isSeqStage) ClickTarget.MIN_STAGE_GAP_MS else ClickTarget.MIN_INTERVAL_MS,
+                            ClickTarget.MAX_INTERVAL_MS
+                        )
+                    } else 0L
+                )
+                ActionType.TAP -> resolved.copy(
+                    intervalMs = if (resolved.intervalMs > 0L) {
+                        scaleMs(
+                            resolved.intervalMs,
+                            if (isSeqStage) ClickTarget.MIN_STAGE_GAP_MS else ClickTarget.MIN_INTERVAL_MS,
+                            ClickTarget.MAX_INTERVAL_MS
+                        )
+                    } else 0L
+                )
+                ActionType.SUB_PRESET -> resolved
             }
         }
 
@@ -1399,7 +1662,7 @@ object ClickConfigStore {
             val list = rawTargets
                 .filter { it.enabled && it.actionType != ActionType.SUB_PRESET }
                 .map { t ->
-                    val r = resolveSingle(t)
+                    val r = resolveSingle(t, isSeqStage = false)
                     r.toParceled(
                         stageIndex = 0,
                         stageDurationMs = 0L,
@@ -1415,8 +1678,12 @@ object ClickConfigStore {
         for (step in rawTargets) {
             if (!step.enabled) continue
             if (step.actionType != ActionType.SUB_PRESET) {
-                val r = resolveSingle(step)
-                val gapMs = r.intervalMs.coerceIn(ClickTarget.MIN_STAGE_GAP_MS, ClickTarget.MAX_INTERVAL_MS)
+                val r = resolveSingle(step, isSeqStage = true)
+                val gapMs = if (step.actionType == ActionType.TAP) {
+                    scaleMs(step.intervalMs, ClickTarget.MIN_STAGE_GAP_MS, ClickTarget.MAX_INTERVAL_MS)
+                } else {
+                    r.intervalMs.coerceIn(ClickTarget.MIN_STAGE_GAP_MS, ClickTarget.MAX_INTERVAL_MS)
+                }
                 drafts += CompiledStageDraft(
                     sourceStepId = step.id,
                     isSubPreset = false,
@@ -1438,12 +1705,12 @@ object ClickConfigStore {
                 } ?: continue
                 val childTargets = child.targets.filter { it.enabled && it.actionType != ActionType.SUB_PRESET }
                 if (childTargets.isEmpty()) continue
-                val durMs = step.subDurationMs.coerceIn(ClickTarget.MIN_SUB_DURATION_MS, ClickTarget.MAX_SUB_DURATION_MS)
-                val gapMs = step.intervalMs.coerceIn(ClickTarget.MIN_STAGE_GAP_MS, ClickTarget.MAX_INTERVAL_MS)
+                val durMs = scaleMs(step.subDurationMs, ClickTarget.MIN_SUB_DURATION_MS, ClickTarget.MAX_SUB_DURATION_MS)
+                val gapMs = scaleMs(step.intervalMs, ClickTarget.MIN_STAGE_GAP_MS, ClickTarget.MAX_INTERVAL_MS)
                 val stRep = step.repeatCount.coerceIn(ClickTarget.MIN_REPEAT_COUNT, ClickTarget.MAX_REPEAT_COUNT)
                 val stageItems = mutableListOf<ClickTargetParceled>()
                 childTargets.forEachIndexed { childOffset, childTarget ->
-                    val r = resolveSingle(childTarget)
+                    val r = resolveSingle(childTarget, isSeqStage = false)
                     val virtualId = 100_000 + stageIdx * 1000 + childOffset
                     stageItems += r.copy(id = virtualId).toParceled(
                         stageIndex = stageIdx,
@@ -1569,7 +1836,8 @@ object ClickConfigStore {
         executionMode: ExecutionMode,
         settings: ClickGlobalSettings,
         screenW: Int,
-        screenH: Int
+        screenH: Int,
+        playbackSpeed: Float = activePreset.playbackSpeed
     ): List<ClickTargetParceled> {
         return buildCompiledStages(
             presets = presets,
@@ -1578,7 +1846,8 @@ object ClickConfigStore {
             executionMode = executionMode,
             settings = settings,
             screenW = screenW,
-            screenH = screenH
+            screenH = screenH,
+            playbackSpeed = playbackSpeed
         ).targets
     }
 
@@ -1732,14 +2001,7 @@ object ClickConfigStore {
             }
         }
         if (changed > 0) {
-            val currentActive = getActivePresetId(context)
-            val activeObj = presets.firstOrNull { it.id == currentActive }
-            val nextActive = if (activeObj == null || activeObj.isFrozen) {
-                presets.firstOrNull { !it.isFrozen }?.id ?: currentActive
-            } else {
-                currentActive
-            }
-            persistPresetsInternal(context, presets, nextActive)
+            persistPresetsInternal(context, presets, getActivePresetId(context))
         }
         return changed
     }
@@ -1755,14 +2017,7 @@ object ClickConfigStore {
             }
         }
         if (changed > 0) {
-            val currentActive = getActivePresetId(context)
-            val activeObj = presets.firstOrNull { it.id == currentActive }
-            val nextActive = if (activeObj == null || activeObj.isFrozen) {
-                presets.firstOrNull { !it.isFrozen }?.id ?: currentActive
-            } else {
-                currentActive
-            }
-            persistPresetsInternal(context, presets, nextActive)
+            persistPresetsInternal(context, presets, getActivePresetId(context))
         }
         return changed
     }
@@ -1786,7 +2041,9 @@ object ClickConfigStore {
     fun switchToNextPreset(context: Context): Triple<Int, Int, ClickPreset> {
         val presets = loadPresets(context)
         val activeId = getActivePresetId(context)
-        val switchable = presets.filter { !it.isFrozen }.ifEmpty { presets }
+        val switchable = getSwitchablePresets(context, presets).ifEmpty {
+            presets.filter { !it.isFrozen }.ifEmpty { presets }
+        }
         val currentSwitchIdx = switchable.indexOfFirst { it.id == activeId }
         val nextPreset = if (currentSwitchIdx >= 0) {
             switchable[(currentSwitchIdx + 1) % switchable.size]
@@ -1804,6 +2061,9 @@ object ClickConfigStore {
             put("name", preset.name)
             put("executionMode", preset.executionMode.code)
             put("presetLoopCount", preset.presetLoopCount)
+            if (kotlin.math.abs(preset.playbackSpeed - 1.0f) > 0.001f) {
+                put("playbackSpeed", preset.playbackSpeed.toDouble())
+            }
             if (preset.isRecordedMacro) {
                 put("isRecordedMacro", true)
             }
@@ -1812,6 +2072,9 @@ object ClickConfigStore {
             }
             if (preset.rawMacroJson.isNotBlank()) {
                 put("rawMacroJson", preset.rawMacroJson)
+            }
+            if (preset.groupName.isNotBlank()) {
+                put("groupName", preset.groupName)
             }
             put("targets", targetsToJsonArray(preset.targets))
         }
@@ -1826,9 +2089,15 @@ object ClickConfigStore {
                 put("name", preset.name)
                 put("executionMode", preset.executionMode.code)
                 put("presetLoopCount", preset.presetLoopCount)
+                if (kotlin.math.abs(preset.playbackSpeed - 1.0f) > 0.001f) {
+                    put("playbackSpeed", preset.playbackSpeed.toDouble())
+                }
                 put("isFrozen", preset.isFrozen)
                 if (preset.parentPresetId.isNotBlank()) {
                     put("parentPresetId", preset.parentPresetId)
+                }
+                if (preset.groupName.isNotBlank()) {
+                    put("groupName", preset.groupName)
                 }
                 if (preset.isRecordedMacro) {
                     put("isRecordedMacro", true)
@@ -1863,17 +2132,21 @@ object ClickConfigStore {
             val name: String
             val execMode: ExecutionMode
             val loopCount: Int
+            val playbackSpeed: Float
             val isRecorded: Boolean
             val isRaw: Boolean
             val rawData: String
+            val groupName: String
             val targets: MutableList<ClickTarget>
             if (trimmed.startsWith("[")) {
                 name = "导入方案"
                 execMode = ExecutionMode.CONCURRENT
                 loopCount = 0
+                playbackSpeed = 1.0f
                 isRecorded = false
                 isRaw = false
                 rawData = ""
+                groupName = ""
                 targets = jsonArrayToTargets(JSONArray(trimmed), defaultRepeat = 0)
             } else {
                 val obj = JSONObject(trimmed)
@@ -1881,9 +2154,13 @@ object ClickConfigStore {
                 execMode = ExecutionMode.fromCode(obj.optInt("executionMode", 0))
                 loopCount = obj.optInt("presetLoopCount", 0)
                     .coerceIn(ClickTarget.MIN_REPEAT_COUNT, ClickTarget.MAX_REPEAT_COUNT)
+                playbackSpeed = obj.optDouble("playbackSpeed", 1.0).toFloat()
+                    .let { if (it.isNaN() || it.isInfinite()) 1.0f else it }
+                    .coerceIn(RawMacroCodec.MIN_SPEED_MULTIPLIER, RawMacroCodec.MAX_SPEED_MULTIPLIER)
                 isRecorded = obj.optBoolean("isRecordedMacro", false)
                 isRaw = obj.optBoolean("isRawMacro", false)
                 rawData = obj.optString("rawMacroJson", "")
+                groupName = obj.optString("groupName", "").trim()
                 targets = jsonArrayToTargets(
                     obj.optJSONArray("targets"),
                     defaultRepeat = ClickTarget.defaultRepeatFor(execMode)
@@ -1896,9 +2173,11 @@ object ClickConfigStore {
                 initialTargets = targets,
                 executionMode = execMode,
                 presetLoopCount = loopCount,
+                playbackSpeed = playbackSpeed,
                 isRecordedMacro = isRecorded,
                 isRawMacro = isRaw,
                 rawMacroJson = rawData,
+                groupName = groupName,
                 activate = true
             )
         } catch (_: Throwable) {
@@ -1959,11 +2238,13 @@ object ClickConfigStore {
                 val name: String,
                 val mode: ExecutionMode,
                 val loopCount: Int,
+                val playbackSpeed: Float,
                 val isFrozen: Boolean,
                 val oldParentId: String,
                 val isRecordedMacro: Boolean,
                 val isRawMacro: Boolean,
                 val rawMacroJson: String,
+                val groupName: String,
                 val targets: MutableList<ClickTarget>
             )
 
@@ -1979,6 +2260,9 @@ object ClickConfigStore {
                 val execMode = ExecutionMode.fromCode(item.optInt("executionMode", 0))
                 val loopCount = item.optInt("presetLoopCount", 0)
                     .coerceIn(ClickTarget.MIN_REPEAT_COUNT, ClickTarget.MAX_REPEAT_COUNT)
+                val playbackSpeed = item.optDouble("playbackSpeed", 1.0).toFloat()
+                    .let { if (it.isNaN() || it.isInfinite()) 1.0f else it }
+                    .coerceIn(RawMacroCodec.MIN_SPEED_MULTIPLIER, RawMacroCodec.MAX_SPEED_MULTIPLIER)
                 var rawName = item.optString("name", "").trim()
                 var isFrozen = item.optBoolean("isFrozen", false)
                 if (!item.has("isFrozen") && rawName.startsWith("#")) {
@@ -1986,6 +2270,7 @@ object ClickConfigStore {
                     isFrozen = true
                 }
                 val oldParentId = item.optString("parentPresetId", "").trim()
+                val groupName = item.optString("groupName", "").trim()
                 val isRecorded = item.optBoolean("isRecordedMacro", false)
                 val isRaw = item.optBoolean("isRawMacro", false)
                 val rawData = item.optString("rawMacroJson", "")
@@ -1995,7 +2280,7 @@ object ClickConfigStore {
                 )
                 targets.forEach { it.remapToScreen(screenW, screenH) }
                 val cleanName = rawName.ifEmpty { "导入方案 ${existingPresets.size + staged.size + 1}" }
-                staged += StagedPreset(oldId, newId, cleanName, execMode, loopCount, isFrozen, oldParentId, isRecorded, isRaw, rawData, targets)
+                staged += StagedPreset(oldId, newId, cleanName, execMode, loopCount, playbackSpeed, isFrozen, oldParentId, isRecorded, isRaw, rawData, groupName, targets)
             }
             if (staged.isEmpty()) return emptyList()
 
@@ -2018,11 +2303,13 @@ object ClickConfigStore {
                     name = s.name,
                     executionMode = s.mode,
                     presetLoopCount = s.loopCount,
+                    playbackSpeed = s.playbackSpeed,
                     isFrozen = s.isFrozen,
                     parentPresetId = resolvedParentId,
                     isRecordedMacro = s.isRecordedMacro,
                     isRawMacro = s.isRawMacro,
                     rawMacroJson = s.rawMacroJson,
+                    groupName = s.groupName,
                     targets = remappedTargets
                 )
             }

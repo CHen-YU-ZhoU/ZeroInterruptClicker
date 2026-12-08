@@ -25,16 +25,27 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,9 +61,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
+import androidx.compose.ui.unit.sp
 import com.zerointerrupt.clicker.shizuku.ShizukuConnectionState
 import com.zerointerrupt.clicker.ui.MainScreenCallbacks
 import com.zerointerrupt.clicker.ui.MainUiState
@@ -108,6 +121,12 @@ fun HomeTab(
             else -> minOf(minDim * 0.48f, availableH).coerceIn(212.dp, 360.dp)
         }
 
+        val availableGroups = remember(state.presets) {
+            state.presets.mapNotNull { it.groupName.trim().takeIf { g -> g.isNotEmpty() } }
+                .distinct()
+                .sorted()
+        }
+
         Box(modifier = Modifier.fillMaxSize()) {
             Box(
                 modifier = Modifier
@@ -115,20 +134,32 @@ fun HomeTab(
                     .padding(top = 64.dp, start = 20.dp, end = 20.dp, bottom = 12.dp),
                 contentAlignment = Alignment.Center
             ) {
-                HeroWavyRingButton(
-                    needsSetup = state.needsSetupWizard,
-                    overlayVisible = state.overlayVisible,
-                    clickingRunning = state.clickingRunning,
-                    ringSize = ringSize,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        if (state.needsSetupWizard) {
-                            onOpenSetupWizard()
-                        } else {
-                            callbacks.onToggleOverlay()
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    HeroWavyRingButton(
+                        needsSetup = state.needsSetupWizard,
+                        overlayVisible = state.overlayVisible,
+                        clickingRunning = state.clickingRunning,
+                        ringSize = ringSize,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            if (state.needsSetupWizard) {
+                                onOpenSetupWizard()
+                            } else {
+                                callbacks.onToggleOverlay()
+                            }
                         }
-                    }
-                )
+                    )
+
+                    HomePresetGroupPill(
+                        activePresetName = state.activePreset?.name ?: "默认方案",
+                        selectedGroup = state.overlaySwitchGroup,
+                        availableGroups = availableGroups,
+                        onSelectGroup = callbacks.onSetOverlaySwitchGroup
+                    )
+                }
             }
 
             StickyBlurredPageHeader(
@@ -381,6 +412,150 @@ private fun HeroWavyRingButton(
             fontWeight = FontWeight.SemiBold,
             color = cs.onSurface
         )
+    }
+}
+
+@Composable
+private fun HomePresetGroupPill(
+    activePresetName: String,
+    selectedGroup: String,
+    availableGroups: List<String>,
+    onSelectGroup: (String) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val haptic = LocalHapticFeedback.current
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    val innerInteraction = remember { MutableInteractionSource() }
+    val innerPressed by innerInteraction.collectIsPressedAsState()
+    val innerScale by animateFloatAsState(
+        targetValue = if (innerPressed) 0.93f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 560f),
+        label = "homeGroupPillScale"
+    )
+
+    Surface(
+        shape = CircleShape,
+        color = cs.surfaceContainerHigh,
+        contentColor = cs.onSurface
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 15.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            Text(
+                text = activePresetName,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = cs.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 160.dp)
+            )
+
+            Box {
+                Surface(
+                    shape = CircleShape,
+                    color = cs.primaryContainer,
+                    contentColor = cs.onPrimaryContainer,
+                    modifier = Modifier
+                        .graphicsLayer {
+                            scaleX = innerScale
+                            scaleY = innerScale
+                        }
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = innerInteraction,
+                            indication = null
+                        ) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            menuExpanded = true
+                        }
+                ) {
+                    Text(
+                        text = selectedGroup.ifBlank { "ALL" },
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.Bold
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .widthIn(max = 96.dp)
+                            .padding(horizontal = 11.dp, vertical = 4.dp)
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    shape = RoundedCornerShape(16.dp),
+                    containerColor = cs.surfaceContainerHigh
+                ) {
+                    val isAll = selectedGroup.isBlank()
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "ALL（全部方案）",
+                                fontWeight = if (isAll) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isAll) cs.primary else cs.onSurface
+                            )
+                        },
+                        trailingIcon = if (isAll) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "已选中",
+                                    tint = cs.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        } else null,
+                        onClick = {
+                            menuExpanded = false
+                            if (!isAll) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelectGroup("")
+                            }
+                        }
+                    )
+
+                    availableGroups.forEach { groupName ->
+                        val picked = selectedGroup == groupName
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = groupName,
+                                    fontWeight = if (picked) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (picked) cs.primary else cs.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            trailingIcon = if (picked) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = "已选中",
+                                        tint = cs.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            } else null,
+                            onClick = {
+                                menuExpanded = false
+                                if (!picked) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelectGroup(groupName)
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

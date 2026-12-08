@@ -1,12 +1,17 @@
 package com.zerointerrupt.clicker.ui
 
+import android.os.Build
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDp
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -16,6 +21,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -57,8 +63,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -497,34 +506,89 @@ private fun TabContentHost(
     callbacks: MainScreenCallbacks,
     onOpenSetupWizard: () -> Unit
 ) {
-    Crossfade(
+    val bgColor = MaterialTheme.colorScheme.background
+
+    AnimatedContent(
         targetState = currentTab,
-        animationSpec = tween(durationMillis = 180),
-        label = "mainTabCrossfade",
+        transitionSpec = {
+            val enter = fadeIn(
+                animationSpec = tween(
+                    durationMillis = 145,
+                    delayMillis = 15,
+                    easing = FastOutSlowInEasing
+                )
+            ) + scaleIn(
+                initialScale = 0.994f,
+                animationSpec = tween(
+                    durationMillis = 155,
+                    delayMillis = 15,
+                    easing = FastOutSlowInEasing
+                )
+            )
+            val exit = fadeOut(
+                animationSpec = tween(
+                    durationMillis = 90,
+                    easing = FastOutSlowInEasing
+                )
+            )
+            (enter togetherWith exit).using(SizeTransform(clip = false))
+        },
+        label = "mainTabOpticalMorph",
         modifier = Modifier.fillMaxSize()
     ) { tab ->
-        when (tab) {
-            MainTab.HOME -> HomeTab(
-                state = state,
-                callbacks = callbacks,
-                onOpenSetupWizard = onOpenSetupWizard
-            )
-            MainTab.PRESETS -> PresetsTab(
-                state = state,
-                callbacks = callbacks
-            )
-            MainTab.TUNING -> TuningTab(
-                state = state,
-                callbacks = callbacks
-            )
-            MainTab.LOGS -> LogsTab(
-                state = state,
-                callbacks = callbacks
-            )
-            MainTab.LAB -> LabTab(
-                state = state,
-                callbacks = callbacks
-            )
+        val blurRadius by transition.animateDp(
+            transitionSpec = { tween(durationMillis = 135, easing = FastOutSlowInEasing) },
+            label = "tabOpticalBlur"
+        ) { enterExit ->
+            if (enterExit == EnterExitState.Visible) 0.dp else 1.8.dp
+        }
+        val veilAlpha by transition.animateFloat(
+            transitionSpec = { tween(durationMillis = 120, easing = FastOutSlowInEasing) },
+            label = "tabVeilAlpha"
+        ) { enterExit ->
+            if (enterExit == EnterExitState.Visible) 0f else 0.08f
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurRadius > 0.2.dp) {
+                        Modifier.blur(blurRadius, edgeTreatment = BlurredEdgeTreatment.Unbounded)
+                    } else {
+                        Modifier
+                    }
+                )
+                .drawWithContent {
+                    drawContent()
+                    if (veilAlpha > 0.005f) {
+                        drawRect(color = bgColor.copy(alpha = veilAlpha))
+                    }
+                }
+        ) {
+            when (tab) {
+                MainTab.HOME -> HomeTab(
+                    state = state,
+                    callbacks = callbacks,
+                    onOpenSetupWizard = onOpenSetupWizard
+                )
+                MainTab.PRESETS -> PresetsTab(
+                    state = state,
+                    callbacks = callbacks
+                )
+                MainTab.TUNING -> TuningTab(
+                    state = state,
+                    callbacks = callbacks
+                )
+                MainTab.LOGS -> LogsTab(
+                    state = state,
+                    callbacks = callbacks
+                )
+                MainTab.LAB -> LabTab(
+                    state = state,
+                    callbacks = callbacks
+                )
+            }
         }
     }
 }

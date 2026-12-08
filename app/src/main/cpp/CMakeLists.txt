@@ -6,7 +6,13 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_library(touch_mux SHARED
-    touch_mux.cpp
+    evdev_discovery.cpp
+    backend_uinput.cpp
+    backend_uhid.cpp
+    backend_hybrid.cpp
+    macro_recorder.cpp
+    trigger_watcher.cpp
+    touch_mux_engine.cpp
     jni_bridge.cpp
 )
 

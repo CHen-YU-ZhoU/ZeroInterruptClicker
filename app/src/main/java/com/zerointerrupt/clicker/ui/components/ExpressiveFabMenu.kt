@@ -359,39 +359,27 @@ fun ExpressiveToggleFab(
     val progressProvider = { checkedProgress.coerceIn(0f, 1.25f) }
     val clamped = checkedProgress.coerceIn(0f, 1f)
     val density = LocalDensity.current
-    val fabRippleRadius = remember(initialSize, density) {
-        with(density) {
-            val half = initialSize.toPx() / 2f
-            hypot(half, half).toDp()
-        }
-    }
-    val shape = remember(density, initialCornerRadius, finalCornerRadius) {
-        GenericShape { size, _ ->
-            val r = with(density) {
-                lerp(initialCornerRadius, finalCornerRadius, clamped).toPx()
-            }
-            addRoundRect(RoundRect(size.toRect(), CornerRadius(r)))
-        }
-    }
+    val currentCorner = lerp(initialCornerRadius, finalCornerRadius, clamped)
+    val currentShape = androidx.compose.foundation.shape.RoundedCornerShape(currentCorner)
 
     Box(Modifier.size(maxOf(initialSize, finalSize)), contentAlignment = Alignment.Center) {
         Box(
             modifier
                 .graphicsLayer {
                     this.shadowElevation = 0f
-                    this.shape = shape
+                    this.shape = currentShape
                     this.clip = true
                 }
                 .drawBehind {
                     val c = lerp(initialContainerColor, finalContainerColor, clamped)
-                    val r = with(density) { lerp(initialCornerRadius, finalCornerRadius, clamped).toPx() }
+                    val r = with(density) { currentCorner.toPx() }
                     drawRoundRect(color = c, cornerRadius = CornerRadius(r))
                 }
                 .toggleable(
                     value = checked,
                     onValueChange = onCheckedChange,
                     interactionSource = null,
-                    indication = ripple(radius = fabRippleRadius),
+                    indication = null,
                 )
                 .layout { measurable, constraints ->
                     val placeable = measurable.measure(constraints)

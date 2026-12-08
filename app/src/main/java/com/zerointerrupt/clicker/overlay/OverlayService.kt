@@ -1,8 +1,5 @@
 package com.zerointerrupt.clicker.overlay
 
-import android.animation.Animator
-import android.animation.AnimatorListenerAdapter
-import android.animation.ValueAnimator
 import android.app.ActivityOptions
 import android.app.Notification
 import android.app.NotificationChannel
@@ -13,11 +10,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.database.ContentObserver
-import android.graphics.PixelFormat
-import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
@@ -25,35 +19,20 @@ import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
 import android.service.quicksettings.TileService
-import android.util.TypedValue
 import android.view.Display
-import android.view.Gravity
-import android.view.View
-import android.view.ViewConfiguration
-import android.view.ViewTreeObserver
 import android.view.WindowManager
-import android.view.animation.LinearInterpolator
-import android.view.animation.PathInterpolator
-import android.widget.LinearLayout
-import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
-import androidx.dynamicanimation.animation.DynamicAnimation
-import androidx.dynamicanimation.animation.SpringAnimation
-import androidx.dynamicanimation.animation.SpringForce
-import com.google.android.material.switchmaterial.SwitchMaterial
 import com.zerointerrupt.clicker.QuickTileService
 import com.zerointerrupt.clicker.R
 import com.zerointerrupt.clicker.model.ActionType
 import com.zerointerrupt.clicker.model.ClickConfigStore
 import com.zerointerrupt.clicker.model.ClickGlobalSettings
-import com.zerointerrupt.clicker.model.ClickPreset
 import com.zerointerrupt.clicker.model.ClickTarget
 import com.zerointerrupt.clicker.model.ExecutionMode
 import com.zerointerrupt.clicker.model.PresetQuickTriggerConfig
 import com.zerointerrupt.clicker.shizuku.ShizukuConnectionState
 import com.zerointerrupt.clicker.shizuku.ShizukuController
-import com.zerointerrupt.clicker.shizuku.TouchMuxUserService
 import com.zerointerrupt.clicker.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -65,10 +44,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlin.math.roundToInt
 
 object OverlayStateHub {
     private val _overlayVisible = MutableStateFlow(false)
@@ -113,82 +89,35 @@ object OverlayStateHub {
 }
 
 /**
- * Foreground overlay service implementing zero-relayout window orchestration,
- * multi-gesture anchors (TAP / SWIPE / HOLD), normalized aspect-safe coordinates,
- * and SpringAnimation edge snapping/collapsing.
+ * Foreground overlay service orchestrating OverlayWindowManager, AnchorManager,
+ * MacroPlaybackController, MacroRecordOverlay, and PresetTriggerOverlayManager.
  */
 class OverlayService : Service(), ControlBarView.Listener {
 
     private lateinit var windowManager: WindowManager
     private lateinit var displayManager: DisplayManager
     private lateinit var themeColors: OverlayThemeColors
+    private lateinit var overlayWindowManager: OverlayWindowManager
+    private lateinit var anchorManager: AnchorManager
+    private lateinit var playbackController: MacroPlaybackController
+
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val autoCollapseRunnable = Runnable { collapseControlBar() }
+    private var removeForegroundRunnable: Runnable? = null
 
-    private var controlBarView: ControlBarView? = null
-    private var controlBarLp: WindowManager.LayoutParams? = null
-    private var isBarCollapsed: Boolean = false
-    private var dockRight: Boolean = false
-
-    private var barPosAnimator: ValueAnimator? = null
-    private var barMorphAnimator: ValueAnimator? = null
-    private var barToolsScaleSpringY: SpringAnimation? = null
-    private var pendingPreDrawListener: ViewTreeObserver.OnPreDrawListener? = null
-    private var currentMorphProgress: Float = 1f
-    private var morphTargetProgress: Float = 1f
-    private var morphEdgeMarginPx: Int = 0
-    private var morphExpandedTopY: Int = 0
-    private var morphPillTopOffsetPx: Int = 0
-    private var morphScreenWidthPx: Int = 0
-    private var morphScreenHeightPx: Int = 0
-    private var dragScreenWidthPx: Int = 0
-    private var dragScreenHeightPx: Int = 0
-    private var handoffStaleBar: ControlBarView? = null
-    private var pendingCommitBar: ControlBarView? = null
-    private var pendingCommitRunnable: Runnable? = null
-    private var handoffGeneration: Long = 0L
-    // M3 Emphasized Decelerate: crisp launch with zero hesitation and silky coasting deceleration
-    private val morphInterpolator = PathInterpolator(0.05f, 0.7f, 0.1f, 1f)
-    private val glidePosInterpolator = PathInterpolator(0.05f, 0.84f, 0.14f, 1f)
-    private val collapseFoldInterpolator = PathInterpolator(0.16f, 0.62f, 0.14f, 1f)
-    private val linearInterpolator = LinearInterpolator()
-
-    private var swipeConnectorView: SwipeConnectorOverlayView? = null
-    private var swipeConnectorLp: WindowManager.LayoutParams? = null
-
-    private var tunePanelView: View? = null
-    private var tunePanelLp: WindowManager.LayoutParams? = null
     private var macroRecordOverlay: MacroRecordOverlay? = null
     private var quickTriggerManager: PresetTriggerOverlayManager? = null
-    private var runningQuickTriggerPresetId: String? = null
     private var normalOverlayAttached: Boolean = false
+    private var isOverlayFrozen: Boolean = false
     private var resumeOverlayAfterRecord: Boolean = false
 
-    private val targets = mutableListOf<ClickTarget>()
-    private val anchorViews = LinkedHashMap<Int, AnchorPointView>()
-    private val anchorLps = LinkedHashMap<Int, WindowManager.LayoutParams>()
-    private val endAnchorViews = LinkedHashMap<Int, AnchorPointView>()
-    private val endAnchorLps = LinkedHashMap<Int, WindowManager.LayoutParams>()
-
-    private var selectedTargetId: Int = -1
-    private var nextTargetId: Int = 1
     private var activePresetId: String = ""
     private var activeExecutionMode: ExecutionMode = ExecutionMode.CONCURRENT
     private var activePresetLoopCount: Int = 0
+    private var activePlaybackSpeed: Float = 1.0f
     private var activeIsRawMacro: Boolean = false
     private var activeRawMacroJson: String = ""
-    private var lockedAlpha: Float = ClickGlobalSettings.DEFAULT_LOCKED_ALPHA
-    private var anchorSizeScale: Float = ClickGlobalSettings.DEFAULT_ANCHOR_SIZE_SCALE
-    private var isLocked: Boolean = false
     private var lastAutoLockOnStart: Boolean = true
-    private var showMacroTrajectoriesPref: Boolean = true
-    private var isClicking: Boolean = false
-    private var clickingStartedByTargetHold: Boolean = false
-    private var runSessionSeq: Long = 0L
-    private var pendingAutoLockStartRunnable: Runnable? = null
-    private var engineMode: Int = TouchMuxUserService.MODE_IDLE
-    private val clickEngineMutex = Mutex()
 
     private var engineCollectJob: Job? = null
     private var connectionCollectJob: Job? = null
@@ -198,12 +127,9 @@ class OverlayService : Service(), ControlBarView.Listener {
     private var clickingCompletedJob: Job? = null
     private var hybridTouchPointsJob: Job? = null
 
-    private var systemShowTouchesEnabled: Boolean = false
-    private var hybridTouchFeedbackActive: Boolean = false
     private val showTouchesObserver = object : ContentObserver(mainHandler) {
         override fun onChange(selfChange: Boolean) {
-            systemShowTouchesEnabled = querySystemShowTouchesEnabled()
-            syncHybridTouchFeedbackState()
+            anchorManager.refreshSystemShowTouchesSetting()
         }
     }
 
@@ -222,25 +148,181 @@ class OverlayService : Service(), ControlBarView.Listener {
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         displayManager = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
         themeColors = OverlayThemeColors.resolve(this)
-        dockRight = ClickConfigStore.loadControlBarDockRight(this)
+
         val initialSettings = ClickConfigStore.loadSettings(this)
-        lockedAlpha = initialSettings.lockedAnchorAlpha
-            .coerceIn(ClickGlobalSettings.MIN_LOCKED_ALPHA, ClickGlobalSettings.MAX_LOCKED_ALPHA)
-        anchorSizeScale = initialSettings.anchorSizeScale
-            .coerceIn(ClickGlobalSettings.MIN_ANCHOR_SIZE_SCALE, ClickGlobalSettings.MAX_ANCHOR_SIZE_SCALE)
         lastAutoLockOnStart = initialSettings.autoLockOnStart
-        showMacroTrajectoriesPref = initialSettings.showMacroTrajectories
+
+        overlayWindowManager = OverlayWindowManager(
+            context = this,
+            windowManager = windowManager,
+            mainHandler = mainHandler,
+            barListener = this,
+            host = object : OverlayWindowManager.Host {
+                override var themeColors: OverlayThemeColors
+                    get() = this@OverlayService.themeColors
+                    set(value) { this@OverlayService.themeColors = value }
+                override val isClicking: Boolean get() = playbackController.isClicking
+                override val isLocked: Boolean get() = anchorManager.isLocked
+                override val isOverlayFrozen: Boolean get() = this@OverlayService.isOverlayFrozen
+                override val engineMode: Int get() = playbackController.engineMode
+                override val activePresetId: String get() = this@OverlayService.activePresetId
+                override var activeExecutionMode: ExecutionMode
+                    get() = this@OverlayService.activeExecutionMode
+                    set(value) { this@OverlayService.activeExecutionMode = value }
+                override val targets: MutableList<ClickTarget> get() = anchorManager.targets
+                override var selectedTargetId: Int
+                    get() = anchorManager.selectedTargetId
+                    set(value) { anchorManager.selectedTargetId = value }
+
+                override fun onControlBarLayoutChanged() {
+                    playbackController.syncTargetTriggerConfig()
+                }
+
+                override fun onDragDismissOverlay() {
+                    dismissNormalOverlay()
+                }
+
+                override fun onTargetActionTypeChanged(target: ClickTarget) {
+                    anchorManager.attachSingleAnchor(target)
+                    persistCurrentTargets()
+                    anchorManager.refreshAnchorVisuals()
+                    overlayWindowManager.bringControlBarToFrontIfNeeded()
+                    if (playbackController.isClicking) {
+                        playbackController.pushTargetsToServiceAsync()
+                    }
+                }
+
+                override fun onExecutionModeChanged(mode: ExecutionMode) {
+                    activeExecutionMode = mode
+                    ClickConfigStore.setPresetExecutionMode(this@OverlayService, activePresetId, mode)
+                    if (mode == ExecutionMode.SEQUENTIAL) {
+                        for (t in anchorManager.targets) if (t.repeatCount == 0) t.repeatCount = 1
+                    } else {
+                        for (t in anchorManager.targets) if (t.actionType != ActionType.SUB_PRESET && t.repeatCount == 1) t.repeatCount = 0
+                    }
+                    OverlayStateHub.bumpConfigVersion()
+                    if (playbackController.isClicking) {
+                        playbackController.pushTargetsToServiceAsync()
+                    }
+                }
+
+                override fun onTargetParamsChanged(refreshVisuals: Boolean) {
+                    persistCurrentTargets()
+                    if (refreshVisuals) {
+                        anchorManager.refreshAnchorVisuals()
+                    }
+                    if (playbackController.isClicking) {
+                        playbackController.pushTargetsToServiceAsync()
+                    }
+                }
+            }
+        )
+
+        anchorManager = AnchorManager(
+            context = this,
+            windowManager = windowManager,
+            windowHelper = overlayWindowManager,
+            host = object : AnchorManager.Host {
+                override val isClicking: Boolean get() = playbackController.isClicking
+                override val engineMode: Int get() = playbackController.engineMode
+                override val normalOverlayAttached: Boolean get() = this@OverlayService.normalOverlayAttached
+                override val activeExecutionMode: ExecutionMode get() = this@OverlayService.activeExecutionMode
+
+                override fun onAnchorDragFinished(targetId: Int) {
+                    playbackController.syncTargetTriggerConfig()
+                    if (playbackController.isClicking) {
+                        playbackController.pushTargetsToServiceAsync()
+                    }
+                }
+
+                override fun onAnchorTapped(targetId: Int) {
+                    overlayWindowManager.showOrUpdateTunePanel(forceShow = true)
+                }
+
+                override fun onLockModeChanged(locked: Boolean) {
+                    overlayWindowManager.refreshControlBarState()
+                    playbackController.syncTargetTriggerConfig(preArmNative = locked)
+                }
+
+                override fun persistCurrentTargets() {
+                    this@OverlayService.persistCurrentTargets()
+                }
+            }
+        ).apply {
+            lockedAlpha = initialSettings.lockedAnchorAlpha
+                .coerceIn(ClickGlobalSettings.MIN_LOCKED_ALPHA, ClickGlobalSettings.MAX_LOCKED_ALPHA)
+            anchorSizeScale = initialSettings.anchorSizeScale
+                .coerceIn(ClickGlobalSettings.MIN_ANCHOR_SIZE_SCALE, ClickGlobalSettings.MAX_ANCHOR_SIZE_SCALE)
+            showMacroTrajectoriesPref = initialSettings.showMacroTrajectories
+        }
+
+        playbackController = MacroPlaybackController(
+            context = this,
+            serviceScope = serviceScope,
+            mainHandler = mainHandler,
+            host = object : MacroPlaybackController.Host {
+                override val targets: List<ClickTarget> get() = anchorManager.targets
+                override val activeExecutionMode: ExecutionMode get() = this@OverlayService.activeExecutionMode
+                override val activePresetLoopCount: Int get() = this@OverlayService.activePresetLoopCount
+                override val activePlaybackSpeed: Float get() = this@OverlayService.activePlaybackSpeed
+                override val activeIsRawMacro: Boolean get() = this@OverlayService.activeIsRawMacro
+                override val activeRawMacroJson: String get() = this@OverlayService.activeRawMacroJson
+                override val normalOverlayAttached: Boolean get() = this@OverlayService.normalOverlayAttached
+                override val isLocked: Boolean get() = anchorManager.isLocked
+                override val isOverlayFrozen: Boolean get() = this@OverlayService.isOverlayFrozen
+                override val isBarCollapsed: Boolean get() = overlayWindowManager.isBarCollapsed
+                override val isMacroRecordingActive: Boolean get() = macroRecordOverlay?.isActive() == true
+                override val quickTriggerManager: PresetTriggerOverlayManager? get() = this@OverlayService.quickTriggerManager
+
+                override fun buildExpandedDisplayEntries(): List<ClickConfigStore.DisplayTargetEntry> =
+                    anchorManager.buildExpandedDisplayEntries()
+
+                override fun getControlBarExcludeRect(): IntArray =
+                    overlayWindowManager.getControlBarExcludeRect()
+
+                override fun applyLockMode(locked: Boolean) {
+                    anchorManager.applyLockMode(locked)
+                }
+
+                override fun refreshAnchorVisuals() {
+                    anchorManager.refreshAnchorVisuals()
+                }
+
+                override fun refreshControlBarState() {
+                    overlayWindowManager.refreshControlBarState()
+                }
+
+                override fun syncHybridTouchFeedbackState() {
+                    anchorManager.syncHybridTouchFeedbackState()
+                }
+
+                override fun scheduleAutoCollapse(delayMs: Long) {
+                    overlayWindowManager.scheduleAutoCollapse(delayMs)
+                }
+
+                override fun cancelAutoCollapse() {
+                    overlayWindowManager.cancelAutoCollapse()
+                }
+
+                override fun requestStopSelfIfIdle() {
+                    if (!normalOverlayAttached && macroRecordOverlay == null && quickTriggerManager?.hasAny() != true) {
+                        stopSelf()
+                    }
+                }
+            }
+        )
+
         ShizukuController.initialize(this)
         quickTriggerManager = PresetTriggerOverlayManager(
             context = this,
             windowManager = windowManager,
             colors = themeColors,
-            onTapPreset = { presetId -> handleQuickTriggerTap(presetId) },
-            onDestroyedPreset = { presetId -> handleQuickTriggerDestroyed(presetId) }
+            onTapPreset = { presetId -> playbackController.handleQuickTriggerTap(presetId) },
+            onDestroyedPreset = { presetId -> playbackController.handleQuickTriggerDestroyed(presetId) }
         )
         startForegroundWithNotification()
         displayManager.registerDisplayListener(displayListener, null)
-        systemShowTouchesEnabled = querySystemShowTouchesEnabled()
+        anchorManager.refreshSystemShowTouchesSetting()
         try {
             contentResolver.registerContentObserver(
                 Settings.System.getUriFor("show_touches"),
@@ -250,20 +332,24 @@ class OverlayService : Service(), ControlBarView.Listener {
         } catch (_: Throwable) {
         }
 
+        observeShizukuStreams()
+    }
+
+    private fun observeShizukuStreams() {
         engineCollectJob = serviceScope.launch {
             ShizukuController.engineSnapshot.collect { snap ->
-                engineMode = snap.engineMode
-                syncHybridTouchFeedbackState()
-                refreshControlBarState()
+                playbackController.engineMode = snap.engineMode
+                anchorManager.syncHybridTouchFeedbackState()
+                overlayWindowManager.refreshControlBarState()
             }
         }
 
         connectionCollectJob = serviceScope.launch {
             ShizukuController.connectionState.collect { state ->
                 if (state == ShizukuConnectionState.CONNECTED) {
-                    syncHybridTouchFeedbackState(forcePush = true)
+                    anchorManager.syncHybridTouchFeedbackState(forcePush = true)
                     if (normalOverlayAttached) {
-                        syncTargetTriggerConfig(preArmNative = true)
+                        playbackController.syncTargetTriggerConfig(preArmNative = true)
                     }
                 }
             }
@@ -271,11 +357,7 @@ class OverlayService : Service(), ControlBarView.Listener {
 
         hybridTouchPointsJob = serviceScope.launch {
             ShizukuController.hybridTouchPoints.collect { frame ->
-                if (!hybridTouchFeedbackActive) return@collect
-                if (swipeConnectorView == null && normalOverlayAttached) {
-                    syncSwipeConnectorLayer()
-                }
-                swipeConnectorView?.updateHybridTouchPoints(frame.pointerIds, frame.xs, frame.ys)
+                anchorManager.updateHybridTouchPoints(frame.pointerIds, frame.xs, frame.ys)
             }
         }
 
@@ -289,61 +371,42 @@ class OverlayService : Service(), ControlBarView.Listener {
 
         targetTriggerJob = serviceScope.launch {
             ShizukuController.targetTriggerEvents.collect { eventType ->
-                handleTargetTriggerEvent(eventType)
+                playbackController.handleTargetTriggerEvent(eventType)
             }
         }
 
         emergencyUngrabJob = serviceScope.launch {
             ShizukuController.emergencyUngrabEvents.collect {
-                isClicking = false
-                runningQuickTriggerPresetId = null
-                quickTriggerManager?.setRunningPreset(null)
-                clickingStartedByTargetHold = false
-                OverlayStateHub.setClickingRunning(this@OverlayService, false)
-                applyLockMode(false)
-                refreshAnchorVisuals()
-                refreshControlBarState()
-                Toast.makeText(
-                    this@OverlayService,
-                    "检测到长按音量减 3 秒，已紧急释放触控独占",
-                    Toast.LENGTH_LONG
-                ).show()
+                playbackController.onEmergencyUngrab()
             }
         }
 
         clickingCompletedJob = serviceScope.launch {
             ShizukuController.clickingCompletedEvents.collect {
-                if (isClicking) {
-                    isClicking = false
-                    runningQuickTriggerPresetId = null
-                    quickTriggerManager?.setRunningPreset(null)
-                    clickingStartedByTargetHold = false
-                    OverlayStateHub.setClickingRunning(this@OverlayService, false)
-                    refreshAnchorVisuals()
-                    refreshControlBarState()
-                    scheduleAutoCollapse(IDLE_COLLAPSE_DELAY_MS)
-                    Toast.makeText(
-                        this@OverlayService,
-                        "方案执行已完成",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
+                playbackController.onClickingCompleted()
             }
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        // Re-satisfy the Android startForegroundService() contract on every non-stopping command:
+        // in Root mode the service removes its persistent foreground notification after creation
+        // while staying alive, so subsequent startForegroundService() calls skip onCreate().
+        val act = intent?.action
+        if (act != ACTION_STOP_OVERLAY && act != ACTION_HIDE_QUICK_TRIGGER) {
+            startForegroundWithNotification()
+        }
+        when (act) {
             ACTION_STOP_OVERLAY -> {
                 macroRecordOverlay?.dismissAll()
                 macroRecordOverlay = null
                 if (quickTriggerManager?.hasAny() == true) {
-                    if (runningQuickTriggerPresetId == null) {
-                        stopClickingInternal()
+                    if (playbackController.runningQuickTriggerPresetId == null) {
+                        playbackController.stopClicking()
                     }
                     detachNormalOverlayOnly()
                 } else {
-                    stopClickingInternal()
+                    playbackController.stopClicking()
                     stopSelf()
                 }
                 return START_NOT_STICKY
@@ -373,7 +436,7 @@ class OverlayService : Service(), ControlBarView.Listener {
                 val presetId = intent.getStringExtra(EXTRA_PRESET_ID).orEmpty()
                 if (presetId.isNotBlank()) {
                     quickTriggerManager?.hide(presetId)
-                    handleQuickTriggerDestroyed(presetId)
+                    playbackController.handleQuickTriggerDestroyed(presetId)
                 }
             }
             ACTION_START_RECORDING -> {
@@ -384,11 +447,11 @@ class OverlayService : Service(), ControlBarView.Listener {
             }
             ACTION_STOP_CLICKING, ACTION_RPC_STOP -> {
                 ensureNormalOverlayAttached()
-                stopClickingInternal()
+                playbackController.stopClicking()
             }
             ACTION_RPC_START -> {
                 ensureNormalOverlayAttached()
-                if (!isClicking) {
+                if (!playbackController.isClicking) {
                     onTogglePlayStop()
                 }
             }
@@ -403,66 +466,16 @@ class OverlayService : Service(), ControlBarView.Listener {
                     else -> null
                 }
                 if (match != null) {
-                    val wasClicking = isClicking
+                    val wasClicking = playbackController.isClicking
                     ClickConfigStore.setActivePresetId(this, match.id)
                     replaceTargetsWithActivePreset()
                     OverlayStateHub.bumpConfigVersion()
                     if (wasClicking) {
-                        continueClickingAfterPresetSwitch(showToast = false)
+                        playbackController.continueClickingAfterPresetSwitch(showToast = false)
                     }
                 }
             }
-            ACTION_REFRESH_SETTINGS -> {
-                val settings = ClickConfigStore.loadSettings(this)
-                themeColors = OverlayThemeColors.resolve(this)
-                controlBarView?.applyThemeColors(themeColors)
-                macroRecordOverlay?.updateTheme(themeColors)
-                quickTriggerManager?.updateTheme(themeColors)
-                quickTriggerManager?.syncPresetsAndGeometry(ClickConfigStore.loadPresets(this))
-                OverlayStateHub.setActiveQuickTriggerPresetIds(
-                    quickTriggerManager?.activePresetIds().orEmpty()
-                )
-                lockedAlpha = settings.lockedAnchorAlpha.coerceIn(
-                    ClickGlobalSettings.MIN_LOCKED_ALPHA,
-                    ClickGlobalSettings.MAX_LOCKED_ALPHA
-                )
-                val nextAnchorScale = settings.anchorSizeScale.coerceIn(
-                    ClickGlobalSettings.MIN_ANCHOR_SIZE_SCALE,
-                    ClickGlobalSettings.MAX_ANCHOR_SIZE_SCALE
-                )
-                val anchorScaleChanged = kotlin.math.abs(nextAnchorScale - anchorSizeScale) >= 0.005f
-                anchorSizeScale = nextAnchorScale
-                showMacroTrajectoriesPref = settings.showMacroTrajectories
-                if (normalOverlayAttached) {
-                    if (settings.autoLockOnStart && !lastAutoLockOnStart && !isLocked) {
-                        applyLockMode(true)
-                    }
-                    lastAutoLockOnStart = settings.autoLockOnStart
-                    reloadTargetSettingsFromStore()
-                    if (shouldHideCurrentMacroOverlay()) {
-                        removeAllAnchorWindows()
-                    } else if (!isLocked) {
-                        attachAllAnchors()
-                        if (anchorScaleChanged) {
-                            refreshAnchorSizes()
-                        }
-                    }
-                    syncSwipeConnectorLayer()
-                    if (tunePanelView != null) {
-                        showOrUpdateTunePanel(forceShow = true)
-                    }
-                    refreshLockedAlphasIfNeeded()
-                    refreshControlBarState()
-                    if (settings.autoCollapseBar) {
-                        scheduleAutoCollapse(IDLE_COLLAPSE_DELAY_MS)
-                    } else {
-                        cancelAutoCollapse()
-                    }
-                    syncTargetTriggerConfig(preArmNative = true)
-                } else {
-                    lastAutoLockOnStart = settings.autoLockOnStart
-                }
-            }
+            ACTION_REFRESH_SETTINGS -> handleRefreshSettings()
             else -> {
                 if (macroRecordOverlay?.isActive() == true) {
                     macroRecordOverlay?.dismissAll()
@@ -474,16 +487,68 @@ class OverlayService : Service(), ControlBarView.Listener {
         return START_STICKY
     }
 
+    private fun handleRefreshSettings() {
+        val settings = ClickConfigStore.loadSettings(this)
+        themeColors = OverlayThemeColors.resolve(this)
+        overlayWindowManager.applyThemeColors(themeColors)
+        macroRecordOverlay?.updateTheme(themeColors)
+        quickTriggerManager?.updateTheme(themeColors)
+        quickTriggerManager?.syncPresetsAndGeometry(ClickConfigStore.loadPresets(this))
+        OverlayStateHub.setActiveQuickTriggerPresetIds(
+            quickTriggerManager?.activePresetIds().orEmpty()
+        )
+        anchorManager.lockedAlpha = settings.lockedAnchorAlpha.coerceIn(
+            ClickGlobalSettings.MIN_LOCKED_ALPHA,
+            ClickGlobalSettings.MAX_LOCKED_ALPHA
+        )
+        val nextAnchorScale = settings.anchorSizeScale.coerceIn(
+            ClickGlobalSettings.MIN_ANCHOR_SIZE_SCALE,
+            ClickGlobalSettings.MAX_ANCHOR_SIZE_SCALE
+        )
+        val anchorScaleChanged = kotlin.math.abs(nextAnchorScale - anchorManager.anchorSizeScale) >= 0.005f
+        anchorManager.anchorSizeScale = nextAnchorScale
+        anchorManager.showMacroTrajectoriesPref = settings.showMacroTrajectories
+        if (normalOverlayAttached) {
+            if (settings.autoLockOnStart && !lastAutoLockOnStart && !anchorManager.isLocked) {
+                anchorManager.applyLockMode(true)
+            }
+            lastAutoLockOnStart = settings.autoLockOnStart
+            reloadTargetSettingsFromStore()
+            if (anchorManager.shouldHideCurrentMacroOverlay()) {
+                anchorManager.removeAllAnchorWindows()
+            } else if (!anchorManager.isLocked) {
+                anchorManager.attachAllAnchors()
+                if (anchorScaleChanged) {
+                    anchorManager.refreshAnchorSizes()
+                }
+            }
+            anchorManager.syncSwipeConnectorLayer()
+            if (overlayWindowManager.tunePanelView != null) {
+                overlayWindowManager.showOrUpdateTunePanel(forceShow = true)
+            }
+            anchorManager.refreshLockedAlphasIfNeeded()
+            overlayWindowManager.refreshControlBarState()
+            if (settings.autoCollapseBar) {
+                overlayWindowManager.scheduleAutoCollapse(OverlayWindowManager.IDLE_COLLAPSE_DELAY_MS)
+            } else {
+                overlayWindowManager.cancelAutoCollapse()
+            }
+            playbackController.syncTargetTriggerConfig(preArmNative = true)
+        } else {
+            lastAutoLockOnStart = settings.autoLockOnStart
+        }
+    }
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         themeColors = OverlayThemeColors.resolve(this)
-        controlBarView?.applyThemeColors(themeColors)
+        overlayWindowManager.applyThemeColors(themeColors)
         macroRecordOverlay?.updateTheme(themeColors)
         quickTriggerManager?.updateTheme(themeColors)
         quickTriggerManager?.syncPresetsAndGeometry(ClickConfigStore.loadPresets(this))
         onScreenGeometryChanged()
-        if (tunePanelView != null) {
-            showOrUpdateTunePanel(forceShow = true)
+        if (overlayWindowManager.tunePanelView != null) {
+            overlayWindowManager.showOrUpdateTunePanel(forceShow = true)
         }
     }
 
@@ -493,9 +558,9 @@ class OverlayService : Service(), ControlBarView.Listener {
         macroRecordOverlay = null
         quickTriggerManager?.dismissAll()
         quickTriggerManager = null
-        runningQuickTriggerPresetId = null
+        playbackController.clearQuickTriggerRunningState()
         OverlayStateHub.setActiveQuickTriggerPresetIds(emptySet())
-        cancelBarSprings()
+        overlayWindowManager.cancelBarSprings()
         displayManager.unregisterDisplayListener(displayListener)
         try {
             contentResolver.unregisterContentObserver(showTouchesObserver)
@@ -509,11 +574,11 @@ class OverlayService : Service(), ControlBarView.Listener {
         emergencyUngrabJob?.cancel()
         clickingCompletedJob?.cancel()
         hybridTouchPointsJob?.cancel()
-        stopClickingInternal()
-        dismissTunePanel()
-        removeAllAnchorWindows()
-        removeSwipeConnectorLayer()
-        removeControlBar()
+        playbackController.stopClicking()
+        overlayWindowManager.dismissTunePanel()
+        anchorManager.removeAllAnchorWindows()
+        anchorManager.removeSwipeConnectorLayer()
+        overlayWindowManager.removeControlBar()
         normalOverlayAttached = false
         OverlayStateHub.setClickingRunning(this, false)
         OverlayStateHub.setOverlayVisible(this, false)
@@ -589,122 +654,41 @@ class OverlayService : Service(), ControlBarView.Listener {
         }
 
         // Root 通道下不需要前台通知常驻：先满足 startForegroundService() 的 5s 契约后立即移除常驻通知
+        removeForegroundRunnable?.let { mainHandler.removeCallbacks(it) }
+        removeForegroundRunnable = null
         if (ClickConfigStore.loadSettings(this).authMode == ClickGlobalSettings.AUTH_MODE_ROOT) {
-            mainHandler.post {
+            val task = Runnable {
+                removeForegroundRunnable = null
                 try {
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     nm.cancel(NOTIFICATION_ID)
                 } catch (_: Throwable) {
                 }
             }
-        }
-    }
-
-    private fun createBaseOverlayParams(
-        width: Int,
-        height: Int,
-        touchable: Boolean
-    ): WindowManager.LayoutParams {
-        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-            WindowManager.LayoutParams.FLAG_SPLIT_TOUCH or
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
-        if (!touchable) {
-            flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        }
-        return WindowManager.LayoutParams(
-            width,
-            height,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            flags,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            windowAnimations = 0
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                fitInsetsTypes = 0
-                layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            }
+            removeForegroundRunnable = task
+            mainHandler.post(task)
         }
     }
 
     private fun loadInitialTargets() {
-        val metrics = ShizukuController.getDisplayScreenMetrics(this)
         val preset = ClickConfigStore.getActivePreset(this)
         activePresetId = preset.id
         activeExecutionMode = preset.executionMode
         activePresetLoopCount = preset.presetLoopCount
+        activePlaybackSpeed = preset.playbackSpeed
         activeIsRawMacro = preset.isRawMacro
         activeRawMacroJson = preset.rawMacroJson
-        targets.clear()
-        preset.targets.forEach { t ->
-            val copy = t.copy()
-            copy.remapToScreen(metrics.widthPx, metrics.heightPx)
-            targets.add(copy)
-        }
-        if (targets.isEmpty() && !activeIsRawMacro) {
-            val settings = ClickConfigStore.loadSettings(this)
-            val created = ClickTarget(
-                id = 1,
-                index = 1,
-                x = metrics.widthPx * 0.5f,
-                y = metrics.heightPx * 0.5f,
-                intervalMs = settings.defaultIntervalMs,
-                pressDurationMs = settings.defaultPressDurationMs,
-                microJitter = settings.defaultMicroJitter,
-                enabled = true,
-                repeatCount = ClickTarget.defaultRepeatFor(activeExecutionMode)
-            )
-            created.setStartPixel(metrics.widthPx * 0.5f, metrics.heightPx * 0.5f, metrics.widthPx, metrics.heightPx)
-            targets += created
+        val createdDefault = anchorManager.loadTargetsFromPreset(preset, ensureDefaultWhenEmpty = true)
+        if (createdDefault) {
             persistCurrentTargets()
         }
-        nextTargetId = (targets.maxOfOrNull { it.id } ?: 0) + 1
-        selectedTargetId = targets.firstOrNull()?.id ?: -1
-    }
-
-    private fun attachControlBar() {
-        val bar = ControlBarView(this, themeColors, this)
-        val metrics = ShizukuController.getDisplayScreenMetrics(this)
-        val savedPos = ClickConfigStore.loadControlBarPosition(this)
-        bar.setToolsExpanded(false)
-        val initialW = bar.getExpandedWidthPx()
-        val initialH = bar.getExpandedBarHeightPx()
-        val marginPx = bar.getEdgeMarginPx()
-        val defaultX = if (dockRight) {
-            (metrics.widthPx - initialW - marginPx).coerceAtLeast(0)
-        } else {
-            marginPx.coerceAtMost((metrics.widthPx - initialW).coerceAtLeast(0))
-        }
-        val lp = createBaseOverlayParams(
-            initialW,
-            initialH,
-            touchable = true
-        ).apply {
-            x = (savedPos?.first ?: defaultX).coerceIn(0, (metrics.widthPx - initialW).coerceAtLeast(0))
-            y = (savedPos?.second ?: (metrics.heightPx * 0.25f).roundToInt())
-                .coerceIn(0, (metrics.heightPx - initialH).coerceAtLeast(0))
-        }
-        dockRight = (lp.x + initialW / 2) >= (metrics.widthPx / 2)
-        bar.setCollapsed(false, dockRight)
-        bar.syncWindowPosition(lp.x, lp.y)
-        windowManager.addView(bar, lp)
-        controlBarView = bar
-        controlBarLp = lp
-        isBarCollapsed = false
-        refreshControlBarState()
     }
 
     private fun reloadTargetSettingsFromStore() {
         val preset = ClickConfigStore.getActivePreset(this)
         val metrics = ShizukuController.getDisplayScreenMetrics(this)
         val stored = preset.targets.map { t -> t.copy().also { it.remapToScreen(metrics.widthPx, metrics.heightPx) } }
-        val currentSig = targets.map {
+        val currentSig = anchorManager.targets.map {
             listOf(it.id, it.x, it.y, it.intervalMs, it.pressDurationMs, it.microJitter, it.enabled, it.actionType, it.endX, it.endY, it.swipeDurationMs, it.repeatCount, it.refPresetId, it.subDurationMs, it.triggerTargetZone)
         }
         val storedSig = stored.map {
@@ -712,1657 +696,74 @@ class OverlayService : Service(), ControlBarView.Listener {
         }
         val presetSwitched = activePresetId != preset.id
         val rawChanged = activeIsRawMacro != preset.isRawMacro || activeRawMacroJson != preset.rawMacroJson
+        val speedChanged = kotlin.math.abs(activePlaybackSpeed - preset.playbackSpeed) > 0.001f
         if (presetSwitched ||
             rawChanged ||
+            speedChanged ||
             activeExecutionMode != preset.executionMode ||
             activePresetLoopCount != preset.presetLoopCount ||
             currentSig != storedSig
         ) {
-            val wasClicking = isClicking
+            val wasClicking = playbackController.isClicking
             replaceTargetsWithActivePreset()
             if (wasClicking) {
-                if (presetSwitched || activeIsRawMacro || rawChanged) {
-                    continueClickingAfterPresetSwitch(showToast = false)
-                } else if (targets.any { it.enabled }) {
-                    pushTargetsToServiceAsync()
+                if (presetSwitched || activeIsRawMacro || rawChanged || speedChanged) {
+                    playbackController.continueClickingAfterPresetSwitch(showToast = false)
+                } else if (anchorManager.targets.any { it.enabled }) {
+                    playbackController.pushTargetsToServiceAsync()
                 } else {
-                    stopClickingInternal()
+                    playbackController.stopClicking()
                 }
             }
         }
     }
 
     private fun replaceTargetsWithActivePreset() {
-        val metrics = ShizukuController.getDisplayScreenMetrics(this)
         val preset = ClickConfigStore.getActivePreset(this)
         activePresetId = preset.id
         activeExecutionMode = preset.executionMode
         activePresetLoopCount = preset.presetLoopCount
+        activePlaybackSpeed = preset.playbackSpeed
         activeIsRawMacro = preset.isRawMacro
         activeRawMacroJson = preset.rawMacroJson
-        dismissTunePanel()
-        removeAllAnchorWindows()
-        targets.clear()
-        preset.targets.forEach { t ->
-            val copy = t.copy()
-            copy.remapToScreen(metrics.widthPx, metrics.heightPx)
-            targets.add(copy)
-        }
-        nextTargetId = (targets.maxOfOrNull { it.id } ?: 0) + 1
-        selectedTargetId = targets.firstOrNull { it.actionType != ActionType.SUB_PRESET }?.id ?: -1
-        syncSwipeConnectorLayer()
-        attachAllAnchors()
-        refreshControlBarState()
-        syncTargetTriggerConfig()
+        overlayWindowManager.dismissTunePanel()
+        anchorManager.removeAllAnchorWindows()
+        anchorManager.loadTargetsFromPreset(preset, ensureDefaultWhenEmpty = false)
+        anchorManager.syncSwipeConnectorLayer()
+        anchorManager.attachAllAnchors()
+        overlayWindowManager.refreshControlBarState()
+        playbackController.syncTargetTriggerConfig()
     }
 
     private fun persistCurrentTargets() {
-        ClickConfigStore.saveTargets(this, targets)
+        ClickConfigStore.saveTargets(this, anchorManager.targets)
         OverlayStateHub.bumpConfigVersion()
-    }
-
-    private fun removeViewSafely(view: View?) {
-        if (view == null) return
-        try {
-            windowManager.removeViewImmediate(view)
-        } catch (_: Throwable) {
-        }
-    }
-
-    private fun createSyncedControlBar(toolsExpanded: Boolean): ControlBarView {
-        val (presetIdx, presetCount) = ClickConfigStore.getActivePresetIndexAndTotal(this)
-        return ControlBarView(this, themeColors, this).apply {
-            setToolsExpanded(toolsExpanded)
-            updateState(
-                isRunning = isClicking,
-                isLocked = isLocked,
-                engineMode = engineMode,
-                presetIndex = presetIdx,
-                presetCount = presetCount
-            )
-        }
-    }
-
-    private fun clearPendingHandoffCallbacks() {
-        val listener = pendingPreDrawListener
-        val bar = pendingCommitBar ?: controlBarView
-        if (listener != null && bar != null) {
-            val vto = bar.viewTreeObserver
-            if (vto.isAlive) {
-                vto.removeOnPreDrawListener(listener)
-            }
-        }
-        pendingPreDrawListener = null
-        val commit = pendingCommitRunnable
-        if (commit != null) {
-            pendingCommitBar?.removeCallbacks(commit)
-            controlBarView?.removeCallbacks(commit)
-        }
-        pendingCommitRunnable = null
-        pendingCommitBar = null
-    }
-
-    private fun swapToNewControlBarWindow(
-        newBar: ControlBarView,
-        newLp: WindowManager.LayoutParams,
-        onCommitted: () -> Unit
-    ) {
-        clearPendingHandoffCallbacks()
-        handoffStaleBar?.let { stale ->
-            removeViewSafely(stale)
-            handoffStaleBar = null
-        }
-        handoffGeneration += 1L
-        val expectedGen = handoffGeneration
-        val oldBar = controlBarView
-        handoffStaleBar = oldBar
-        controlBarView = newBar
-        controlBarLp = newLp
-        newBar.syncWindowPosition(newLp.x, newLp.y)
-        windowManager.addView(newBar, newLp)
-
-        val cleanupStale = Runnable {
-            if (handoffStaleBar === oldBar) {
-                handoffStaleBar = null
-                removeViewSafely(oldBar)
-            }
-        }
-
-        var committed = false
-        val finalizeCommit = Runnable {
-            if (committed) return@Runnable
-            committed = true
-            if (pendingCommitBar === newBar) {
-                pendingCommitRunnable?.let { newBar.removeCallbacks(it) }
-                pendingCommitRunnable = null
-                pendingCommitBar = null
-            }
-            if (handoffGeneration != expectedGen || controlBarView !== newBar || !newBar.isAttachedToWindow) {
-                cleanupStale.run()
-                return@Runnable
-            }
-            if (handoffStaleBar === oldBar && oldBar != null && oldBar.hasActiveTouchGesture()) {
-                // Keep oldBar alive invisibly until its in-flight ACTION_DOWN -> ACTION_UP completes
-                // so a rapid tap landing during window handoff never gets dropped mid-gesture.
-                oldBar.alpha = 0f
-                oldBar.runWhenTouchIdle {
-                    oldBar.removeCallbacks(cleanupStale)
-                    cleanupStale.run()
-                }
-                oldBar.postDelayed(cleanupStale, 450L)
-            } else {
-                cleanupStale.run()
-            }
-            onCommitted()
-        }
-        pendingCommitBar = newBar
-        pendingCommitRunnable = finalizeCommit
-
-        val listener = object : ViewTreeObserver.OnPreDrawListener {
-            override fun onPreDraw(): Boolean {
-                val vto = newBar.viewTreeObserver
-                if (vto.isAlive) {
-                    vto.removeOnPreDrawListener(this)
-                }
-                if (pendingPreDrawListener === this) {
-                    pendingPreDrawListener = null
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && vto.isAlive) {
-                    vto.registerFrameCommitCallback {
-                        finalizeCommit.run()
-                    }
-                } else {
-                    newBar.postOnAnimation(finalizeCommit)
-                }
-                return true
-            }
-        }
-        pendingPreDrawListener = listener
-        newBar.viewTreeObserver.addOnPreDrawListener(listener)
-        // Safety net only if frame commit callback is dropped during teardown.
-        newBar.postDelayed(finalizeCommit, 900L)
-    }
-
-    private fun cancelBarSprings() {
-        handoffGeneration += 1L
-        clearPendingHandoffCallbacks()
-        handoffStaleBar?.let { stale ->
-            removeViewSafely(stale)
-            handoffStaleBar = null
-        }
-        barPosAnimator?.cancel()
-        barMorphAnimator?.cancel()
-        barToolsScaleSpringY?.cancel()
-        barPosAnimator = null
-        barMorphAnimator = null
-        barToolsScaleSpringY = null
-    }
-
-    private fun animateControlBarPosX(
-        targetX: Int,
-        onEnd: (() -> Unit)? = null
-    ) {
-        val bar = controlBarView ?: run { onEnd?.invoke(); return }
-        val lp = controlBarLp ?: run { onEnd?.invoke(); return }
-        barPosAnimator?.cancel()
-        barPosAnimator = null
-        if (lp.x == targetX) {
-            bar.syncWindowPosition(lp.x, lp.y)
-            onEnd?.invoke()
-            return
-        }
-        val snapDist = kotlin.math.abs(targetX - lp.x)
-        val anim = ValueAnimator.ofInt(lp.x, targetX).apply {
-            duration = (140f + snapDist * 0.16f).toLong().coerceIn(150L, 240L)
-            interpolator = morphInterpolator
-            addUpdateListener { va ->
-                if (controlBarView === bar && bar.isAttachedToWindow) {
-                    lp.x = va.animatedValue as Int
-                    bar.syncWindowPosition(lp.x, lp.y)
-                    try {
-                        windowManager.updateViewLayout(bar, lp)
-                    } catch (_: Throwable) {
-                    }
-                }
-            }
-            addListener(object : AnimatorListenerAdapter() {
-                private var canceled = false
-                override fun onAnimationCancel(animation: Animator) {
-                    canceled = true
-                }
-                override fun onAnimationEnd(animation: Animator) {
-                    if (barPosAnimator === animation) {
-                        barPosAnimator = null
-                    }
-                    if (!canceled && controlBarView === bar && bar.isAttachedToWindow) {
-                        lp.x = targetX
-                        bar.syncWindowPosition(lp.x, lp.y)
-                        try {
-                            windowManager.updateViewLayout(bar, lp)
-                        } catch (_: Throwable) {
-                        }
-                        onEnd?.invoke()
-                    }
-                }
-            })
-        }
-        barPosAnimator = anim
-        anim.start()
-    }
-
-    private fun startBarMorphAnimation(
-        targetProgress: Float,
-        screenWidthPx: Int,
-        screenHeightPx: Int,
-        startHostX: Int? = null,
-        endHostX: Int? = null
-    ) {
-        val bar = controlBarView ?: return
-        val lp = controlBarLp ?: return
-        barMorphAnimator?.cancel()
-        barMorphAnimator = null
-        val clampedTarget = targetProgress.coerceIn(0f, 1f)
-        val startProgress = currentMorphProgress.coerceIn(0f, 1f)
-        morphTargetProgress = clampedTarget
-        morphScreenWidthPx = screenWidthPx
-        morphScreenHeightPx = screenHeightPx
-
-        val fromHostX = startHostX ?: lp.x
-        val toHostX = endHostX ?: lp.x
-        val glideDist = kotlin.math.abs(toHostX - fromHostX)
-        val hasGlide = glideDist > 2
-
-        if (kotlin.math.abs(clampedTarget - startProgress) < 0.001f && !hasGlide) {
-            finalizeBarMorphState(bar, lp, clampedTarget, screenWidthPx, screenHeightPx)
-            return
-        }
-
-        val anim = if (hasGlide) {
-            val isCollapsing = clampedTarget < startProgress
-            ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = if (isCollapsing) {
-                    (240f + glideDist * 0.14f).toLong().coerceIn(250L, 340L)
-                } else {
-                    240L
-                }
-                interpolator = if (isCollapsing) linearInterpolator else morphInterpolator
-                addUpdateListener { va ->
-                    if (controlBarView !== bar || !bar.isAttachedToWindow) return@addUpdateListener
-                    val rawT = (va.animatedValue as Float).coerceIn(0f, 1f)
-                    val glideT = if (isCollapsing) glidePosInterpolator.getInterpolation(rawT) else rawT
-                    val foldT = if (isCollapsing) collapseFoldInterpolator.getInterpolation(rawT) else rawT
-                    val nextX = Math.round(fromHostX + (toHostX - fromHostX) * glideT)
-                    if (nextX != lp.x) {
-                        lp.x = nextX
-                        bar.syncWindowPosition(lp.x, lp.y)
-                        try {
-                            windowManager.updateViewLayout(bar, lp)
-                        } catch (_: Throwable) {
-                        }
-                    }
-                    val progress = (startProgress + (clampedTarget - startProgress) * foldT).coerceIn(0f, 1f)
-                    currentMorphProgress = progress
-                    bar.applyMorphProgress(progress, dockRight, morphPillTopOffsetPx)
-                }
-                addListener(object : AnimatorListenerAdapter() {
-                    private var canceled = false
-                    override fun onAnimationCancel(animation: Animator) {
-                        canceled = true
-                    }
-                    override fun onAnimationEnd(animation: Animator) {
-                        if (barMorphAnimator === animation) {
-                            barMorphAnimator = null
-                        }
-                        if (!canceled && controlBarView === bar && bar.isAttachedToWindow) {
-                            finalizeBarMorphState(bar, lp, clampedTarget, screenWidthPx, screenHeightPx)
-                        }
-                    }
-                })
-            }
-        } else {
-            ValueAnimator.ofFloat(startProgress, clampedTarget).apply {
-                duration = 240L
-                interpolator = morphInterpolator
-                addUpdateListener { va ->
-                    if (controlBarView !== bar || !bar.isAttachedToWindow) return@addUpdateListener
-                    val progress = (va.animatedValue as Float).coerceIn(0f, 1f)
-                    currentMorphProgress = progress
-                    // Zero WindowManager IPC during morph: all motion stays local inside locked morphHostWidthPx.
-                    bar.applyMorphProgress(progress, dockRight, morphPillTopOffsetPx)
-                }
-                addListener(object : AnimatorListenerAdapter() {
-                    private var canceled = false
-                    override fun onAnimationCancel(animation: Animator) {
-                        canceled = true
-                    }
-                    override fun onAnimationEnd(animation: Animator) {
-                        if (barMorphAnimator === animation) {
-                            barMorphAnimator = null
-                        }
-                        if (!canceled && controlBarView === bar && bar.isAttachedToWindow) {
-                            finalizeBarMorphState(bar, lp, clampedTarget, screenWidthPx, screenHeightPx)
-                        }
-                    }
-                })
-            }
-        }
-        barMorphAnimator = anim
-        anim.start()
-    }
-
-    private fun finalizeBarMorphState(
-        morphBar: ControlBarView,
-        @Suppress("UNUSED_PARAMETER") morphLp: WindowManager.LayoutParams,
-        targetProgress: Float,
-        screenWidthPx: Int,
-        screenHeightPx: Int
-    ) {
-        val toolsOpen = morphBar.isToolsExpanded()
-        if (targetProgress <= 0f) {
-            currentMorphProgress = 0f
-            isBarCollapsed = true
-            val restingBar = createSyncedControlBar(toolsOpen)
-            restingBar.setCollapsed(true, dockRight)
-            val collapsedW = restingBar.getCollapsedWidthPx()
-            val collapsedH = restingBar.getCollapsedHeightPx()
-            val restingLp = createBaseOverlayParams(collapsedW, collapsedH, touchable = true).apply {
-                x = if (dockRight) (screenWidthPx - collapsedW).coerceAtLeast(0) else 0
-                y = (morphExpandedTopY + morphPillTopOffsetPx)
-                    .coerceIn(0, (screenHeightPx - collapsedH).coerceAtLeast(0))
-            }
-            swapToNewControlBarWindow(restingBar, restingLp) {
-                ClickConfigStore.saveControlBarCollapseState(this@OverlayService, true, dockRight)
-                syncTargetTriggerConfig()
-            }
-        } else {
-            currentMorphProgress = 1f
-            isBarCollapsed = false
-            val restingBar = createSyncedControlBar(toolsOpen)
-            restingBar.setCollapsed(false, dockRight)
-            val expandedW = restingBar.getExpandedWidthPx()
-            val expandedH = restingBar.getExpandedBarHeightPx()
-            val restingLp = createBaseOverlayParams(expandedW, expandedH, touchable = true).apply {
-                x = if (dockRight) {
-                    (screenWidthPx - expandedW - morphEdgeMarginPx).coerceAtLeast(0)
-                } else {
-                    morphEdgeMarginPx.coerceAtMost((screenWidthPx - expandedW).coerceAtLeast(0))
-                }
-                y = morphExpandedTopY.coerceIn(0, (screenHeightPx - expandedH).coerceAtLeast(0))
-            }
-            swapToNewControlBarWindow(restingBar, restingLp) {
-                ClickConfigStore.saveControlBarCollapseState(this@OverlayService, false, dockRight)
-                ClickConfigStore.saveControlBarPosition(this@OverlayService, restingLp.x, restingLp.y)
-                syncTargetTriggerConfig()
-                scheduleAutoCollapse(IDLE_COLLAPSE_DELAY_MS)
-            }
-        }
-    }
-
-    private fun animateBarToolsUnfold(bar: ControlBarView) {
-        barToolsScaleSpringY?.cancel()
-        bar.pivotY = 0f
-        bar.scaleY = 0.94f
-        barToolsScaleSpringY = SpringAnimation(bar, DynamicAnimation.SCALE_Y, 1f).apply {
-            spring.dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY
-            spring.stiffness = 380f
-            addEndListener { _, _, _, _ -> barToolsScaleSpringY = null }
-            start()
-        }
-    }
-
-    private fun removeControlBar() {
-        cancelBarSprings()
-        removeViewSafely(handoffStaleBar)
-        handoffStaleBar = null
-        removeViewSafely(controlBarView)
-        controlBarView = null
-        controlBarLp = null
-    }
-
-    private fun buildExpandedDisplayEntries(): List<ClickConfigStore.DisplayTargetEntry> {
-        val metrics = ShizukuController.getDisplayScreenMetrics(this)
-        val presets = ClickConfigStore.loadPresets(this)
-        val out = mutableListOf<ClickConfigStore.DisplayTargetEntry>()
-        for (t in targets) {
-            if (t.actionType == ActionType.SUB_PRESET) {
-                if (!t.enabled || t.refPresetId.isBlank()) continue
-                val child = presets.firstOrNull { it.id == t.refPresetId } ?: continue
-                out += ClickConfigStore.collectExpandedDisplayTargets(
-                    presets = presets,
-                    preset = child,
-                    screenW = metrics.widthPx,
-                    screenH = metrics.heightPx,
-                    fromChild = true
-                )
-            } else {
-                out += ClickConfigStore.DisplayTargetEntry(t, isExpandedChild = false)
-            }
-        }
-        return out
-    }
-
-    private fun shouldHideCurrentMacroOverlay(): Boolean {
-        return !showMacroTrajectoriesPref
-    }
-
-    private fun querySystemShowTouchesEnabled(): Boolean {
-        return try {
-            Settings.System.getInt(contentResolver, "show_touches", 0) != 0
-        } catch (_: Throwable) {
-            false
-        }
-    }
-
-    private fun syncHybridTouchFeedbackState(forcePush: Boolean = false) {
-        val nextActive = systemShowTouchesEnabled &&
-            (engineMode == TouchMuxUserService.MODE_HYBRID_EVDEV_INJECT)
-        val changed = (nextActive != hybridTouchFeedbackActive)
-        hybridTouchFeedbackActive = nextActive
-        if (changed || forcePush) {
-            ShizukuController.setHybridTouchFeedbackEnabled(nextActive)
-        }
-        if (!nextActive) {
-            swipeConnectorView?.clearHybridTouchSpots()
-        }
-        if (changed && normalOverlayAttached) {
-            syncSwipeConnectorLayer()
-        }
-    }
-
-    private fun computeSwipeLayerWindowAlpha(): Float {
-        if (hybridTouchFeedbackActive) {
-            return ClickGlobalSettings.MAX_LOCKED_ALPHA
-        }
-        return lockedAlpha.coerceIn(
-            ClickGlobalSettings.MIN_LOCKED_ALPHA,
-            ClickGlobalSettings.MAX_LOCKED_ALPHA
-        )
-    }
-
-    private fun computeMacroAlphaScale(): Float {
-        if (!hybridTouchFeedbackActive) return 1f
-        val safeLocked = lockedAlpha.coerceIn(
-            ClickGlobalSettings.MIN_LOCKED_ALPHA,
-            ClickGlobalSettings.MAX_LOCKED_ALPHA
-        )
-        return (safeLocked / ClickGlobalSettings.MAX_LOCKED_ALPHA).coerceIn(0f, 1f)
-    }
-
-    private fun syncSwipeConnectorLayer() {
-        val hideMacros = shouldHideCurrentMacroOverlay()
-        val displayEntries = if (hideMacros) emptyList() else buildExpandedDisplayEntries()
-        val hasSwipes = displayEntries.any { it.target.actionType == ActionType.SWIPE }
-        val hasExpandedChildren = displayEntries.any { it.isExpandedChild }
-        val hasVisibleTargets = displayEntries.isNotEmpty()
-        val needMacroLayer = !hideMacros && (hasSwipes || hasExpandedChildren || (isLocked && hasVisibleTargets))
-        val needTouchDotsLayer = hybridTouchFeedbackActive
-        if (!needMacroLayer && !needTouchDotsLayer) {
-            removeSwipeConnectorLayer()
-            return
-        }
-        val windowAlpha = computeSwipeLayerWindowAlpha()
-        var view = swipeConnectorView
-        if (view == null) {
-            view = SwipeConnectorOverlayView(this)
-            val lp = createBaseOverlayParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT,
-                touchable = false
-            ).apply {
-                alpha = windowAlpha
-            }
-            windowManager.addView(view, lp)
-            swipeConnectorView = view
-            swipeConnectorLp = lp
-        } else {
-            swipeConnectorLp?.let { lp ->
-                if (lp.alpha != windowAlpha) {
-                    lp.alpha = windowAlpha
-                    windowManager.updateViewLayout(view, lp)
-                }
-            }
-        }
-        view.updateExpandedSwipes(
-            entries = displayEntries,
-            isRunning = isClicking,
-            isLocked = isLocked,
-            showMacros = needMacroLayer,
-            macroAlphaScale = computeMacroAlphaScale(),
-            anchorSizeScale = anchorSizeScale
-        )
-    }
-
-    private fun removeSwipeConnectorLayer() {
-        val v = swipeConnectorView ?: return
-        try {
-            windowManager.removeViewImmediate(v)
-        } catch (_: Throwable) {
-        }
-        swipeConnectorView = null
-        swipeConnectorLp = null
-    }
-
-    private fun bringControlBarToFrontIfNeeded() {
-        val bar = controlBarView ?: return
-        val lp = controlBarLp ?: return
-        try {
-            windowManager.removeViewImmediate(bar)
-            windowManager.addView(bar, lp)
-        } catch (_: Throwable) {
-        }
-    }
-
-    private fun attachAllAnchors() {
-        if (isLocked || shouldHideCurrentMacroOverlay()) return
-        for (t in targets) {
-            attachSingleAnchor(t)
-        }
-        refreshAnchorVisuals()
-    }
-
-    private fun attachSingleAnchor(target: ClickTarget) {
-        if (isLocked || shouldHideCurrentMacroOverlay() || target.actionType == ActionType.SUB_PRESET) {
-            anchorViews.remove(target.id)?.let { removeViewSafely(it) }
-            anchorLps.remove(target.id)
-            endAnchorViews.remove(target.id)?.let { removeViewSafely(it) }
-            endAnchorLps.remove(target.id)
-            return
-        }
-        val metrics = ShizukuController.getDisplayScreenMetrics(this)
-        target.remapToScreen(metrics.widthPx, metrics.heightPx)
-
-        if (!anchorViews.containsKey(target.id)) {
-            val view = AnchorPointView(
-                context = this,
-                targetId = target.id,
-                isEndHandle = false,
-                initialSizeScale = anchorSizeScale,
-                onDragMove = { id, isEnd, nx, ny -> handleAnchorDragMove(id, isEnd, nx, ny) },
-                onDragFinish = { id, _ -> handleAnchorDragFinish(id) },
-                onTap = { id, _ -> handleAnchorTap(id) }
-            )
-            val lp = createBaseOverlayParams(
-                view.viewSizePx,
-                view.viewSizePx,
-                touchable = !isLocked
-            ).apply {
-                x = (target.x - view.halfSizePx).roundToInt()
-                y = (target.y - view.halfSizePx).roundToInt()
-                alpha = if (isLocked) lockedAlpha else 1.0f
-            }
-            view.syncWindowPosition(lp.x, lp.y)
-            windowManager.addView(view, lp)
-            anchorViews[target.id] = view
-            anchorLps[target.id] = lp
-        }
-
-        if (target.actionType == ActionType.SWIPE) {
-            target.ensureDefaultSwipeEndpoint(metrics.widthPx, metrics.heightPx)
-            if (!endAnchorViews.containsKey(target.id)) {
-                val endView = AnchorPointView(
-                    context = this,
-                    targetId = target.id,
-                    isEndHandle = true,
-                    initialSizeScale = anchorSizeScale,
-                    onDragMove = { id, isEnd, nx, ny -> handleAnchorDragMove(id, isEnd, nx, ny) },
-                    onDragFinish = { id, _ -> handleAnchorDragFinish(id) },
-                    onTap = { id, _ -> handleAnchorTap(id) }
-                )
-                val endLp = createBaseOverlayParams(
-                    endView.viewSizePx,
-                    endView.viewSizePx,
-                    touchable = !isLocked
-                ).apply {
-                    x = (target.endX - endView.halfSizePx).roundToInt()
-                    y = (target.endY - endView.halfSizePx).roundToInt()
-                    alpha = if (isLocked) lockedAlpha else 1.0f
-                }
-                endView.syncWindowPosition(endLp.x, endLp.y)
-                windowManager.addView(endView, endLp)
-                endAnchorViews[target.id] = endView
-                endAnchorLps[target.id] = endLp
-            }
-        } else {
-            endAnchorViews.remove(target.id)?.let { v ->
-                try {
-                    windowManager.removeViewImmediate(v)
-                } catch (_: Throwable) {
-                }
-            }
-            endAnchorLps.remove(target.id)
-        }
-    }
-
-    private fun refreshAnchorSizes() {
-        for (target in targets) {
-            anchorViews[target.id]?.let { view ->
-                if (view.updateSizeScale(anchorSizeScale)) {
-                    anchorLps[target.id]?.let { lp ->
-                        lp.width = view.viewSizePx
-                        lp.height = view.viewSizePx
-                        lp.x = (target.x - view.halfSizePx).roundToInt()
-                        lp.y = (target.y - view.halfSizePx).roundToInt()
-                        view.syncWindowPosition(lp.x, lp.y)
-                        try {
-                            windowManager.updateViewLayout(view, lp)
-                        } catch (_: Throwable) {
-                        }
-                    }
-                }
-            }
-            endAnchorViews[target.id]?.let { endView ->
-                if (endView.updateSizeScale(anchorSizeScale)) {
-                    endAnchorLps[target.id]?.let { lp ->
-                        lp.width = endView.viewSizePx
-                        lp.height = endView.viewSizePx
-                        lp.x = (target.endX - endView.halfSizePx).roundToInt()
-                        lp.y = (target.endY - endView.halfSizePx).roundToInt()
-                        endView.syncWindowPosition(lp.x, lp.y)
-                        try {
-                            windowManager.updateViewLayout(endView, lp)
-                        } catch (_: Throwable) {
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private fun removeAllAnchorWindows() {
-        for (v in anchorViews.values) {
-            try {
-                windowManager.removeViewImmediate(v)
-            } catch (_: Throwable) {
-            }
-        }
-        anchorViews.clear()
-        anchorLps.clear()
-
-        for (v in endAnchorViews.values) {
-            try {
-                windowManager.removeViewImmediate(v)
-            } catch (_: Throwable) {
-            }
-        }
-        endAnchorViews.clear()
-        endAnchorLps.clear()
-    }
-
-    private fun handleAnchorDragMove(targetId: Int, isEnd: Boolean, newLpX: Int, newLpY: Int) {
-        val view = (if (isEnd) endAnchorViews[targetId] else anchorViews[targetId]) ?: return
-        val lp = (if (isEnd) endAnchorLps[targetId] else anchorLps[targetId]) ?: return
-        val metrics = ShizukuController.getDisplayScreenMetrics(this)
-        val minX = -view.halfSizePx
-        val maxX = metrics.widthPx - 1 - view.halfSizePx
-        val minY = -view.halfSizePx
-        val maxY = metrics.heightPx - 1 - view.halfSizePx
-
-        lp.x = newLpX.coerceIn(minX, maxX.coerceAtLeast(minX))
-        lp.y = newLpY.coerceIn(minY, maxY.coerceAtLeast(minY))
-        windowManager.updateViewLayout(view, lp)
-
-        val cx = (lp.x + view.halfSizePx).toFloat()
-        val cy = (lp.y + view.halfSizePx).toFloat()
-        targets.firstOrNull { it.id == targetId }?.let { t ->
-            if (isEnd) {
-                t.setEndPixel(cx, cy, metrics.widthPx, metrics.heightPx)
-            } else {
-                t.setStartPixel(cx, cy, metrics.widthPx, metrics.heightPx)
-            }
-        }
-        swipeConnectorView?.updateExpandedSwipes(
-            entries = buildExpandedDisplayEntries(),
-            isRunning = isClicking,
-            isLocked = isLocked,
-            showMacros = !shouldHideCurrentMacroOverlay(),
-            macroAlphaScale = computeMacroAlphaScale()
-        )
-    }
-
-    private fun handleAnchorDragFinish(targetId: Int) {
-        selectedTargetId = targetId
-        persistCurrentTargets()
-        refreshAnchorVisuals()
-        syncTargetTriggerConfig()
-        if (isClicking) {
-            pushTargetsToServiceAsync()
-        }
-    }
-
-    private fun handleAnchorTap(targetId: Int) {
-        selectedTargetId = targetId
-        refreshAnchorVisuals()
-        showOrUpdateTunePanel(forceShow = true)
-    }
-
-    private fun refreshAnchorVisuals() {
-        targets.forEachIndexed { idx, t ->
-            t.index = idx + 1
-            anchorViews[t.id]?.setVisualState(
-                index = t.index,
-                enabled = t.enabled,
-                jitter = t.microJitter,
-                action = t.actionType,
-                isLocked = isLocked,
-                isRunning = isClicking,
-                isSelected = (t.id == selectedTargetId)
-            )
-            endAnchorViews[t.id]?.setVisualState(
-                index = t.index,
-                enabled = t.enabled,
-                jitter = t.microJitter,
-                action = t.actionType,
-                isLocked = isLocked,
-                isRunning = isClicking,
-                isSelected = (t.id == selectedTargetId)
-            )
-        }
-        syncSwipeConnectorLayer()
-    }
-
-    private fun refreshControlBarState() {
-        val (presetIdx, presetCount) = ClickConfigStore.getActivePresetIndexAndTotal(this)
-        controlBarView?.updateState(
-            isRunning = isClicking,
-            isLocked = isLocked,
-            engineMode = engineMode,
-            presetIndex = presetIdx,
-            presetCount = presetCount
-        )
-    }
-
-    private fun refreshLockedAlphasIfNeeded() {
-        val targetAlpha = if (isLocked) lockedAlpha else 1.0f
-        for ((id, view) in anchorViews) {
-            val lp = anchorLps[id] ?: continue
-            if (lp.alpha != targetAlpha) {
-                lp.alpha = targetAlpha
-                windowManager.updateViewLayout(view, lp)
-            }
-        }
-        for ((id, view) in endAnchorViews) {
-            val lp = endAnchorLps[id] ?: continue
-            if (lp.alpha != targetAlpha) {
-                lp.alpha = targetAlpha
-                windowManager.updateViewLayout(view, lp)
-            }
-        }
-        val windowAlpha = computeSwipeLayerWindowAlpha()
-        swipeConnectorView?.let { v ->
-            swipeConnectorLp?.let { lp ->
-                if (lp.alpha != windowAlpha) {
-                    lp.alpha = windowAlpha
-                    windowManager.updateViewLayout(v, lp)
-                }
-            }
-            if (hybridTouchFeedbackActive) {
-                syncSwipeConnectorLayer()
-            }
-        }
-    }
-
-    /**
-     * Switches between draggable per-anchor windows (unlocked) and a single unified
-     * FLAG_NOT_TOUCHABLE overlay layer (locked) so Android 12+ BLOCK_UNTRUSTED touch-occlusion
-     * opacity never compounds across stacked overlay windows or drops cross-app / desktop touches.
-     */
-    private fun applyLockMode(locked: Boolean) {
-        if (isLocked == locked) return
-        isLocked = locked
-        if (locked) {
-            dismissTunePanel()
-            removeAllAnchorWindows()
-        } else {
-            syncSwipeConnectorLayer()
-            attachAllAnchors()
-        }
-        refreshLockedAlphasIfNeeded()
-        refreshAnchorVisuals()
-        refreshControlBarState()
-        syncTargetTriggerConfig(preArmNative = locked)
-    }
-
-    private fun scheduleAutoCollapse(delayMs: Long) {
-        cancelAutoCollapse()
-        if (isBarCollapsed) return
-        if (tunePanelView != null) return
-        if (!ClickConfigStore.loadSettings(this).autoCollapseBar) return
-        mainHandler.postDelayed(autoCollapseRunnable, delayMs)
-    }
-
-    private fun cancelAutoCollapse() {
-        mainHandler.removeCallbacks(autoCollapseRunnable)
-    }
-
-    private fun collapseControlBar() {
-        var bar = controlBarView ?: return
-        var lp = controlBarLp ?: return
-        val metrics = ShizukuController.getDisplayScreenMetrics(this)
-        cancelAutoCollapse()
-        dismissTunePanel()
-
-        if (barMorphAnimator != null) {
-            if (morphTargetProgress <= 0f) return
-            morphTargetProgress = 0f
-            barMorphAnimator?.cancel()
-            barMorphAnimator = null
-            startBarMorphAnimation(0f, metrics.widthPx, metrics.heightPx)
-            return
-        }
-        if (pendingPreDrawListener != null) {
-            if (morphTargetProgress <= 0f) return
-            cancelBarSprings()
-            bar = controlBarView ?: return
-            lp = controlBarLp ?: return
-        }
-        if (isBarCollapsed) return
-        cancelBarSprings()
-
-        val expandedW = bar.getExpandedWidthPx()
-        val expandedH = bar.getExpandedBarHeightPx()
-        val collapsedH = bar.getCollapsedHeightPx()
-        val hostW = bar.getMorphHostWidthPx().coerceAtMost(metrics.widthPx)
-        val alreadyMorphHost = lp.width == hostW
-        val edgeMargin = bar.getEdgeMarginPx().coerceAtMost(((metrics.widthPx - expandedW) / 2).coerceAtLeast(0))
-        if (!alreadyMorphHost) {
-            dockRight = (lp.x + expandedW / 2) >= (metrics.widthPx / 2)
-        }
-        bar.setDockRight(dockRight)
-        val dockEdgeX = if (dockRight) {
-            (metrics.widthPx - expandedW - edgeMargin).coerceAtLeast(0)
-        } else {
-            edgeMargin
-        }
-        val dockHostX = if (dockRight) (metrics.widthPx - hostW).coerceAtLeast(0) else 0
-        // Translate host window proportionally so the expanded card inside morphBar starts pixel-exact at lp.x.
-        val startHostX = if (alreadyMorphHost) lp.x else dockHostX + (lp.x - dockEdgeX)
-
-        morphEdgeMarginPx = edgeMargin
-        morphExpandedTopY = lp.y.coerceIn(0, (metrics.heightPx - expandedH).coerceAtLeast(0))
-        val targetCollapsedY = (morphExpandedTopY + (expandedH - collapsedH) / 2)
-            .coerceIn(0, (metrics.heightPx - collapsedH).coerceAtLeast(0))
-        morphPillTopOffsetPx = (targetCollapsedY - morphExpandedTopY)
-            .coerceIn(0, (expandedH - collapsedH).coerceAtLeast(0))
-        morphScreenWidthPx = metrics.widthPx
-        morphScreenHeightPx = metrics.heightPx
-
-        val startProgress = if (alreadyMorphHost) currentMorphProgress.coerceIn(0f, 1f) else 1f
-        currentMorphProgress = startProgress
-        morphTargetProgress = 0f
-
-        val morphBar = createSyncedControlBar(bar.isToolsExpanded())
-        morphBar.prepareMorphLayout(dockRight, morphPillTopOffsetPx, initiallyCollapsed = false)
-        if (startProgress < 1f) {
-            morphBar.applyMorphProgress(startProgress, dockRight, morphPillTopOffsetPx)
-        }
-        val morphLp = createBaseOverlayParams(hostW, expandedH, touchable = true).apply {
-            x = startHostX
-            y = morphExpandedTopY
-        }
-        swapToNewControlBarWindow(morphBar, morphLp) {
-            if (controlBarView === morphBar && morphTargetProgress <= 0f && barMorphAnimator == null) {
-                startBarMorphAnimation(
-                    targetProgress = 0f,
-                    screenWidthPx = metrics.widthPx,
-                    screenHeightPx = metrics.heightPx,
-                    startHostX = startHostX,
-                    endHostX = dockHostX
-                )
-            }
-        }
-    }
-
-    private fun expandControlBar() {
-        var bar = controlBarView ?: return
-        var lp = controlBarLp ?: return
-        val metrics = ShizukuController.getDisplayScreenMetrics(this)
-        cancelAutoCollapse()
-
-        if (barMorphAnimator != null) {
-            if (morphTargetProgress >= 1f) return
-            val hostW = bar.getMorphHostWidthPx().coerceAtMost(metrics.widthPx)
-            val dockHostX = if (dockRight) (metrics.widthPx - hostW).coerceAtLeast(0) else 0
-            morphEdgeMarginPx = bar.getEdgeMarginPx()
-                .coerceAtMost(((metrics.widthPx - bar.getExpandedWidthPx()) / 2).coerceAtLeast(0))
-            isBarCollapsed = false
-            morphTargetProgress = 1f
-            barMorphAnimator?.cancel()
-            barMorphAnimator = null
-            startBarMorphAnimation(
-                targetProgress = 1f,
-                screenWidthPx = metrics.widthPx,
-                screenHeightPx = metrics.heightPx,
-                startHostX = lp.x,
-                endHostX = dockHostX
-            )
-            return
-        }
-        if (pendingPreDrawListener != null) {
-            if (morphTargetProgress >= 1f) return
-            cancelBarSprings()
-            bar = controlBarView ?: return
-            lp = controlBarLp ?: return
-        }
-        if (!isBarCollapsed) return
-        cancelBarSprings()
-
-        val expandedW = bar.getExpandedWidthPx()
-        val expandedH = bar.getExpandedBarHeightPx()
-        val collapsedH = bar.getCollapsedHeightPx()
-        val hostW = bar.getMorphHostWidthPx().coerceAtMost(metrics.widthPx)
-        val currentCollapsedY = lp.y.coerceIn(0, (metrics.heightPx - collapsedH).coerceAtLeast(0))
-
-        morphExpandedTopY = (currentCollapsedY - (expandedH - collapsedH) / 2)
-            .coerceIn(0, (metrics.heightPx - expandedH).coerceAtLeast(0))
-        morphPillTopOffsetPx = (currentCollapsedY - morphExpandedTopY)
-            .coerceIn(0, (expandedH - collapsedH).coerceAtLeast(0))
-        morphEdgeMarginPx = bar.getEdgeMarginPx()
-            .coerceAtMost(((metrics.widthPx - expandedW) / 2).coerceAtLeast(0))
-        morphScreenWidthPx = metrics.widthPx
-        morphScreenHeightPx = metrics.heightPx
-
-        isBarCollapsed = false
-        currentMorphProgress = 0f
-        morphTargetProgress = 1f
-
-        val morphBar = createSyncedControlBar(bar.isToolsExpanded())
-        morphBar.prepareMorphLayout(dockRight, morphPillTopOffsetPx, initiallyCollapsed = true)
-        val morphLp = createBaseOverlayParams(hostW, expandedH, touchable = true).apply {
-            x = if (dockRight) (metrics.widthPx - hostW).coerceAtLeast(0) else 0
-            y = morphExpandedTopY
-        }
-        swapToNewControlBarWindow(morphBar, morphLp) {
-            if (controlBarView === morphBar && morphTargetProgress >= 1f && barMorphAnimator == null) {
-                startBarMorphAnimation(1f, metrics.widthPx, metrics.heightPx)
-            }
-        }
-    }
-
-    override fun onSwitchPreset() {
-        val presets = ClickConfigStore.loadPresets(this)
-        val switchable = presets.filter { !it.isFrozen }
-        val active = ClickConfigStore.getActivePreset(this)
-        if (switchable.isEmpty()) {
-            Toast.makeText(
-                this,
-                "全部方案均已冻结，请在方案页右上角 ⋮ 菜单中解冻",
-                Toast.LENGTH_SHORT
-            ).show()
-            scheduleAutoCollapse(IDLE_COLLAPSE_DELAY_MS)
-            return
-        }
-        if (switchable.size == 1 && switchable[0].id == active.id) {
-            val frozenCount = (presets.size - 1).coerceAtLeast(0)
-            val msg = if (frozenCount > 0) {
-                "当前仅 1 个未冻结方案「${active.name}」（其余 $frozenCount 个已冻结跳过）"
-            } else {
-                "当前仅 1 个方案「${active.name}」，可在主界面新增方案"
-            }
-            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-            scheduleAutoCollapse(IDLE_COLLAPSE_DELAY_MS)
-            return
-        }
-        val wasClicking = isClicking
-        val (newIdx, total, nextPreset) = ClickConfigStore.switchToNextPreset(this)
-        replaceTargetsWithActivePreset()
-        OverlayStateHub.bumpConfigVersion()
-        if (wasClicking) {
-            continueClickingAfterPresetSwitch(
-                showToast = true,
-                switchIdx = newIdx,
-                switchTotal = total,
-                presetName = nextPreset.name
-            )
-        } else {
-            val countLabel = if (nextPreset.isRawMacro) "录宏" else "${targets.size} 点"
-            Toast.makeText(
-                this,
-                "切换方案 ${newIdx + 1}/$total：${nextPreset.name} ($countLabel)",
-                Toast.LENGTH_SHORT
-            ).show()
-            scheduleAutoCollapse(IDLE_COLLAPSE_DELAY_MS)
-        }
-    }
-
-    private fun hasRunnablePayload(): Boolean {
-        return if (activeIsRawMacro) {
-            activeRawMacroJson.isNotBlank()
-        } else {
-            targets.any { it.enabled }
-        }
-    }
-
-    private fun continueClickingAfterPresetSwitch(
-        showToast: Boolean,
-        switchIdx: Int = 0,
-        switchTotal: Int = 1,
-        presetName: String = ""
-    ) {
-        if (!hasRunnablePayload()) {
-            stopClickingInternal()
-            if (showToast) {
-                Toast.makeText(
-                    this,
-                    "切换方案 ${switchIdx + 1}/$switchTotal：$presetName（无启用节点，已停止）",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-            return
-        }
-        if (!ShizukuController.isServiceConnected()) {
-            stopClickingInternal()
-            Toast.makeText(this, "底层触控服务尚未连接，已停止运行", Toast.LENGTH_SHORT).show()
-            return
-        }
-        if (showToast) {
-            Toast.makeText(
-                this,
-                "切换方案 ${switchIdx + 1}/$switchTotal：$presetName · 无缝运行中",
-                Toast.LENGTH_SHORT
-            ).show()
-        }
-        startClickingInternal()
-    }
-
-    override fun onToggleToolsExpanded() {
-        cancelAutoCollapse()
-        val bar = controlBarView ?: return
-        val lp = controlBarLp ?: return
-        val metrics = ShizukuController.getDisplayScreenMetrics(this)
-        val nextExpanded = !bar.isToolsExpanded()
-        bar.setToolsExpanded(nextExpanded)
-        if (!nextExpanded) {
-            dismissTunePanel()
-        }
-        lp.width = bar.getCurrentWidthPx()
-        lp.height = bar.getCurrentHeightPx()
-        lp.y = lp.y.coerceIn(0, (metrics.heightPx - lp.height).coerceAtLeast(0))
-        bar.syncWindowPosition(lp.x, lp.y)
-        windowManager.updateViewLayout(bar, lp)
-        animateBarToolsUnfold(bar)
-        syncTargetTriggerConfig()
-        scheduleAutoCollapse(IDLE_COLLAPSE_DELAY_MS)
-    }
-
-    override fun onCollapseRequested() {
-        collapseControlBar()
-    }
-
-    override fun onExpandRequested() {
-        expandControlBar()
-    }
-
-    override fun onDragStart() {
-        cancelAutoCollapse()
-        val metrics = ShizukuController.getDisplayScreenMetrics(this)
-        dragScreenWidthPx = metrics.widthPx
-        dragScreenHeightPx = metrics.heightPx
-        val wasMorphHost = barMorphAnimator != null ||
-            (controlBarLp?.width == controlBarView?.getMorphHostWidthPx())
-        cancelBarSprings()
-        if (wasMorphHost) {
-            isBarCollapsed = false
-            currentMorphProgress = 1f
-            val bar = controlBarView
-            val lp = controlBarLp
-            if (bar != null && lp != null) {
-                bar.setCollapsed(false, dockRight)
-                val expandedW = bar.getExpandedWidthPx()
-                val expandedH = bar.getExpandedBarHeightPx()
-                val hostW = lp.width
-                val edgeMargin = bar.getEdgeMarginPx()
-                    .coerceAtMost(((metrics.widthPx - expandedW) / 2).coerceAtLeast(0))
-                val dockHostX = if (dockRight) (metrics.widthPx - hostW).coerceAtLeast(0) else 0
-                val dockEdgeX = if (dockRight) {
-                    (metrics.widthPx - expandedW - edgeMargin).coerceAtLeast(0)
-                } else {
-                    edgeMargin
-                }
-                lp.width = expandedW
-                lp.height = expandedH
-                lp.x = (lp.x - dockHostX + dockEdgeX)
-                    .coerceIn(0, (metrics.widthPx - expandedW).coerceAtLeast(0))
-                bar.syncWindowPosition(lp.x, lp.y)
-                try {
-                    windowManager.updateViewLayout(bar, lp)
-                } catch (_: Throwable) {
-                }
-            }
-        }
-    }
-
-    override fun onTogglePlayStop() {
-        if (pendingAutoLockStartRunnable != null) {
-            pendingAutoLockStartRunnable?.let { mainHandler.removeCallbacks(it) }
-            pendingAutoLockStartRunnable = null
-            if (!isClicking) {
-                refreshControlBarState()
-                scheduleAutoCollapse(IDLE_COLLAPSE_DELAY_MS)
-                return
-            }
-        }
-        if (isClicking) {
-            stopClickingInternal()
-            return
-        }
-        clickingStartedByTargetHold = false
-        if (!hasRunnablePayload()) {
-            Toast.makeText(
-                this,
-                if (activeIsRawMacro) "当前录宏数据为空，请重新录宏" else "请至少启用一个手势锚点",
-                Toast.LENGTH_SHORT
-            ).show()
-            scheduleAutoCollapse(IDLE_COLLAPSE_DELAY_MS)
-            return
-        }
-        if (!ShizukuController.isServiceConnected()) {
-            ShizukuController.evaluateShizukuState()
-            Toast.makeText(this, "底层触控服务尚未连接，请在初始化向导中授权并连接", Toast.LENGTH_SHORT).show()
-            scheduleAutoCollapse(IDLE_COLLAPSE_DELAY_MS)
-            return
-        }
-
-        val settings = ClickConfigStore.loadSettings(this)
-        if (!isLocked && settings.autoLockOnStart) {
-            applyLockMode(true)
-            // Let WindowManager / InputDispatcher commit removal of per-anchor windows before injecting DOWN
-            val startTask = Runnable {
-                pendingAutoLockStartRunnable = null
-                if (!isClicking) {
-                    startClickingInternal()
-                }
-            }
-            pendingAutoLockStartRunnable = startTask
-            mainHandler.postDelayed(startTask, 40L)
-        } else {
-            startClickingInternal()
-        }
-    }
-
-    private fun startClickingInternal() {
-        cancelAutoCollapse()
-        val expectedSeq = ++runSessionSeq
-        val snapshot = targets.map { it.copy() }
-        val modeSnapshot = activeExecutionMode
-        val loopSnapshot = activePresetLoopCount
-        val isRawSnapshot = activeIsRawMacro
-        val rawJsonSnapshot = activeRawMacroJson
-        isClicking = true
-        OverlayStateHub.setClickingRunning(this, true)
-        refreshAnchorVisuals()
-        refreshControlBarState()
-
-        serviceScope.launch(Dispatchers.IO) {
-            val mode = clickEngineMutex.withLock {
-                if (expectedSeq != runSessionSeq) return@withLock RUN_CANCELLED_SENTINEL
-                if (isRawSnapshot) {
-                    ShizukuController.startRawMacro(
-                        rawMacroJson = rawJsonSnapshot,
-                        loopCount = loopSnapshot
-                    )
-                } else {
-                    ShizukuController.startClicking(
-                        targets = snapshot,
-                        executionMode = modeSnapshot,
-                        presetLoopCount = loopSnapshot
-                    )
-                }
-            }
-            if (mode == RUN_CANCELLED_SENTINEL) return@launch
-            withContext(Dispatchers.Main) {
-                if (expectedSeq != runSessionSeq || !isClicking) return@withContext
-                if (mode < 0) {
-                    isClicking = false
-                    clickingStartedByTargetHold = false
-                    OverlayStateHub.setClickingRunning(this@OverlayService, false)
-                    refreshAnchorVisuals()
-                    refreshControlBarState()
-                    Toast.makeText(
-                        this@OverlayService,
-                        if (mode == -4) "当前方案没有可执行的手势节点" else "启动连点失败 (code=$mode)，请检查底层授权状态",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                    scheduleAutoCollapse(IDLE_COLLAPSE_DELAY_MS)
-                } else {
-                    engineMode = mode
-                    syncHybridTouchFeedbackState()
-                    refreshControlBarState()
-                    scheduleAutoCollapse(START_COLLAPSE_DELAY_MS)
-                }
-            }
-        }
-    }
-
-    private fun stopClickingInternal() {
-        pendingAutoLockStartRunnable?.let { mainHandler.removeCallbacks(it) }
-        pendingAutoLockStartRunnable = null
-        clickingStartedByTargetHold = false
-        runningQuickTriggerPresetId = null
-        quickTriggerManager?.setRunningPreset(null)
-        val stopSeq = ++runSessionSeq
-        if (!isClicking) return
-        cancelAutoCollapse()
-        isClicking = false
-        OverlayStateHub.setClickingRunning(this, false)
-        refreshAnchorVisuals()
-        refreshControlBarState()
-        serviceScope.launch(Dispatchers.IO) {
-            ShizukuController.stopClicking()
-            clickEngineMutex.withLock {
-                if (stopSeq == runSessionSeq && !isClicking) {
-                    ShizukuController.stopClicking()
-                }
-            }
-        }
-        if (!isBarCollapsed) {
-            scheduleAutoCollapse(IDLE_COLLAPSE_DELAY_MS)
-        }
     }
 
     private fun detachNormalOverlayOnly() {
-        cancelAutoCollapse()
-        dismissTunePanel()
-        removeAllAnchorWindows()
-        removeSwipeConnectorLayer()
-        removeControlBar()
+        overlayWindowManager.cancelAutoCollapse()
+        overlayWindowManager.dismissTunePanel()
+        anchorManager.removeAllAnchorWindows()
+        anchorManager.removeSwipeConnectorLayer()
+        overlayWindowManager.removeControlBar()
         normalOverlayAttached = false
         OverlayStateHub.setOverlayVisible(this, false)
-    }
-
-    private fun handleQuickTriggerTap(presetId: String) {
-        if (isClicking && runningQuickTriggerPresetId == presetId) {
-            stopClickingInternal()
-            return
-        }
-        val preset = ClickConfigStore.loadPresets(this).firstOrNull { it.id == presetId }
-        if (preset == null) {
-            quickTriggerManager?.hide(presetId)
-            handleQuickTriggerDestroyed(presetId)
-            return
-        }
-        val metrics = ShizukuController.getDisplayScreenMetrics(this)
-        val hasPayload = if (preset.isRawMacro) {
-            preset.rawMacroJson.isNotBlank()
-        } else {
-            preset.targets.any { it.enabled }
-        }
-        if (!hasPayload) {
-            Toast.makeText(this, "方案「${preset.name}」暂无可执行步骤", Toast.LENGTH_SHORT).show()
-            return
-        }
-        if (!ShizukuController.isServiceConnected()) {
-            ShizukuController.evaluateShizukuState()
-            Toast.makeText(this, "底层触控服务尚未连接，请先完成初始化", Toast.LENGTH_SHORT).show()
-            return
-        }
-        if (isClicking) {
-            stopClickingInternal()
-        }
-        startQuickTriggerPreset(preset, metrics.widthPx, metrics.heightPx)
-    }
-
-    private fun startQuickTriggerPreset(preset: ClickPreset, screenW: Int, screenH: Int) {
-        cancelAutoCollapse()
-        val expectedSeq = ++runSessionSeq
-        val snapshot = preset.targets.map { t -> t.copy().apply { remapToScreen(screenW, screenH) } }
-        val modeSnapshot = preset.executionMode
-        val loopSnapshot = preset.presetLoopCount
-        val isRawSnapshot = preset.isRawMacro
-        val rawJsonSnapshot = preset.rawMacroJson
-
-        runningQuickTriggerPresetId = preset.id
-        isClicking = true
-        quickTriggerManager?.setRunningPreset(preset.id)
-        OverlayStateHub.setClickingRunning(this, true)
-        refreshAnchorVisuals()
-        refreshControlBarState()
-
-        serviceScope.launch(Dispatchers.IO) {
-            val mode = clickEngineMutex.withLock {
-                if (expectedSeq != runSessionSeq) return@withLock RUN_CANCELLED_SENTINEL
-                if (isRawSnapshot) {
-                    ShizukuController.startRawMacro(
-                        rawMacroJson = rawJsonSnapshot,
-                        loopCount = loopSnapshot
-                    )
-                } else {
-                    ShizukuController.startClicking(
-                        targets = snapshot,
-                        executionMode = modeSnapshot,
-                        presetLoopCount = loopSnapshot
-                    )
-                }
-            }
-            if (mode == RUN_CANCELLED_SENTINEL) return@launch
-            withContext(Dispatchers.Main) {
-                if (expectedSeq != runSessionSeq || !isClicking) return@withContext
-                if (mode < 0) {
-                    isClicking = false
-                    runningQuickTriggerPresetId = null
-                    quickTriggerManager?.setRunningPreset(null)
-                    OverlayStateHub.setClickingRunning(this@OverlayService, false)
-                    refreshAnchorVisuals()
-                    refreshControlBarState()
-                    Toast.makeText(
-                        this@OverlayService,
-                        "启动方案失败 (code=$mode)",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                } else {
-                    engineMode = mode
-                    syncHybridTouchFeedbackState()
-                    refreshControlBarState()
-                }
-            }
-        }
-    }
-
-    private fun handleQuickTriggerDestroyed(presetId: String) {
-        if (runningQuickTriggerPresetId == presetId) {
-            stopClickingInternal()
-        }
-        OverlayStateHub.setActiveQuickTriggerPresetIds(
-            quickTriggerManager?.activePresetIds().orEmpty()
-        )
-        if (!normalOverlayAttached && macroRecordOverlay == null && quickTriggerManager?.hasAny() != true) {
-            stopSelf()
-        }
-    }
-
-    private fun handleTargetTriggerEvent(eventType: Int) {
-        val settings = ClickConfigStore.loadSettings(this)
-        when (eventType) {
-            TouchMuxUserService.TARGET_EVENT_NATIVE_HOLD_STARTED,
-            TouchMuxUserService.TARGET_EVENT_NATIVE_TAP_STARTED -> {
-                val isHold = eventType == TouchMuxUserService.TARGET_EVENT_NATIVE_HOLD_STARTED
-                val allowed = if (isHold) settings.targetLongPressTriggerEnabled else settings.targetTapTriggerEnabled
-                if (!allowed ||
-                    !normalOverlayAttached ||
-                    !isLocked ||
-                    activeIsRawMacro ||
-                    macroRecordOverlay?.isActive() == true
-                ) {
-                    stopClickingInternal()
-                    return
-                }
-                pendingAutoLockStartRunnable?.let { mainHandler.removeCallbacks(it) }
-                pendingAutoLockStartRunnable = null
-                cancelAutoCollapse()
-                runSessionSeq++
-                clickingStartedByTargetHold = isHold
-                if (!isClicking) {
-                    isClicking = true
-                    OverlayStateHub.setClickingRunning(this, true)
-                    refreshAnchorVisuals()
-                    refreshControlBarState()
-                    scheduleAutoCollapse(START_COLLAPSE_DELAY_MS)
-                }
-            }
-            TouchMuxUserService.TARGET_EVENT_NATIVE_HOLD_STOPPED,
-            TouchMuxUserService.TARGET_EVENT_NATIVE_TAP_STOPPED -> {
-                pendingAutoLockStartRunnable?.let { mainHandler.removeCallbacks(it) }
-                pendingAutoLockStartRunnable = null
-                clickingStartedByTargetHold = false
-                runSessionSeq++
-                if (isClicking) {
-                    cancelAutoCollapse()
-                    isClicking = false
-                    OverlayStateHub.setClickingRunning(this, false)
-                    refreshAnchorVisuals()
-                    refreshControlBarState()
-                    if (!isBarCollapsed) {
-                        scheduleAutoCollapse(IDLE_COLLAPSE_DELAY_MS)
-                    }
-                }
-            }
-            TouchMuxUserService.TARGET_EVENT_TAP -> {
-                if (!settings.targetTapTriggerEnabled ||
-                    !normalOverlayAttached ||
-                    !isLocked ||
-                    activeIsRawMacro ||
-                    macroRecordOverlay?.isActive() == true
-                ) {
-                    return
-                }
-                clickingStartedByTargetHold = false
-                onTogglePlayStop()
-            }
-            TouchMuxUserService.TARGET_EVENT_HOLD_START -> {
-                if (!settings.targetLongPressTriggerEnabled ||
-                    !normalOverlayAttached ||
-                    !isLocked ||
-                    activeIsRawMacro ||
-                    macroRecordOverlay?.isActive() == true
-                ) {
-                    return
-                }
-                if (isClicking || pendingAutoLockStartRunnable != null) return
-                if (!hasRunnablePayload()) {
-                    Toast.makeText(this, "请至少启用一个手势锚点", Toast.LENGTH_SHORT).show()
-                    return
-                }
-                if (!ShizukuController.isServiceConnected()) {
-                    ShizukuController.evaluateShizukuState()
-                    Toast.makeText(this, "底层触控服务尚未连接，请在初始化向导中授权并连接", Toast.LENGTH_SHORT).show()
-                    return
-                }
-                clickingStartedByTargetHold = true
-                startClickingInternal()
-            }
-            TouchMuxUserService.TARGET_EVENT_HOLD_END -> {
-                if (!clickingStartedByTargetHold) return
-                clickingStartedByTargetHold = false
-                if (isClicking || pendingAutoLockStartRunnable != null) {
-                    stopClickingInternal()
-                }
-            }
-        }
-    }
-
-    private fun syncTargetTriggerConfig(preArmNative: Boolean = false) {
-        val settings = ClickConfigStore.loadSettings(this)
-        val mode = if (normalOverlayAttached &&
-            isLocked &&
-            !activeIsRawMacro &&
-            macroRecordOverlay?.isActive() != true
-        ) {
-            settings.targetTriggerMode
-        } else {
-            ClickGlobalSettings.TARGET_TRIGGER_OFF
-        }
-        if (mode == ClickGlobalSettings.TARGET_TRIGGER_OFF) {
-            ShizukuController.clearTargetTriggerConfigAsync()
-            return
-        }
-
-        val zones = buildExpandedDisplayEntries()
-            .map { it.target }
-            .filter {
-                it.enabled &&
-                    it.triggerTargetZone &&
-                    (it.actionType == ActionType.TAP || it.actionType == ActionType.HOLD)
-            }
-        if (zones.isEmpty()) {
-            ShizukuController.clearTargetTriggerConfigAsync()
-            return
-        }
-
-        val density = resources.displayMetrics.density
-        val zoneRadiusPx = 32f * density
-        val xs = FloatArray(zones.size) { zones[it].x }
-        val ys = FloatArray(zones.size) { zones[it].y }
-        val rs = FloatArray(zones.size) { zoneRadiusPx }
-
-        val bar = controlBarView
-        val lp = controlBarLp
-        val exL: Int
-        val exT: Int
-        val exR: Int
-        val exB: Int
-        if (bar != null && lp != null) {
-            val w = if (bar.width > 0) bar.width else bar.getCurrentWidthPx()
-            val h = if (bar.height > 0) bar.height else bar.getCurrentHeightPx()
-            exL = lp.x
-            exT = lp.y
-            exR = lp.x + w
-            exB = lp.y + h
-        } else {
-            exL = 0
-            exT = 0
-            exR = 0
-            exB = 0
-        }
-        val slopPx = maxOf(
-            ViewConfiguration.get(this).scaledTouchSlop.toFloat(),
-            32f * density
-        )
-
-        val targetsSnapshot = targets.map { it.copy() }
-        val modeSnapshot = activeExecutionMode
-        val loopSnapshot = activePresetLoopCount
-        val hasEnabledPayload = targetsSnapshot.any { it.enabled }
-
-        serviceScope.launch(Dispatchers.IO) {
-            if (preArmNative) {
-                val snap = ShizukuController.engineSnapshot.value
-                if (settings.selfCheckPassed &&
-                    settings.preferredBackend != ClickGlobalSettings.BACKEND_FALLBACK &&
-                    snap.touchDeviceReadable &&
-                    (snap.uinputWritable || snap.uhidWritable || snap.fallbackReady)
-                ) {
-                    ShizukuController.ensureNativeIfVerified()
-                }
-            }
-            if (hasEnabledPayload) {
-                ShizukuController.updateTargets(
-                    targets = targetsSnapshot,
-                    executionMode = modeSnapshot,
-                    presetLoopCount = loopSnapshot
-                )
-            }
-            ShizukuController.setTargetTriggerConfig(
-                mode = mode,
-                zoneXs = xs,
-                zoneYs = ys,
-                zoneRadii = rs,
-                excludeLeft = exL,
-                excludeTop = exT,
-                excludeRight = exR,
-                excludeBottom = exB,
-                touchSlopPx = slopPx
-            )
-        }
-    }
-
-    override fun onAddTarget() {
-        if (activeIsRawMacro) {
-            Toast.makeText(this, "原始录宏方案不支持手动增删锚点", Toast.LENGTH_SHORT).show()
-            scheduleAutoCollapse(IDLE_COLLAPSE_DELAY_MS)
-            return
-        }
-        if (isClicking) {
-            stopClickingInternal()
-        }
-        if (isLocked) {
-            applyLockMode(false)
-        }
-        val metrics = ShizukuController.getDisplayScreenMetrics(this)
-        val settings = ClickConfigStore.loadSettings(this)
-        val offsetIndex = targets.size % 6
-        val offsetPx = (offsetIndex - 2) * 34f * resources.displayMetrics.density
-        val sx = (metrics.widthPx * 0.5f + offsetPx).coerceIn(40f, (metrics.widthPx - 40).coerceAtLeast(40).toFloat())
-        val sy = (metrics.heightPx * 0.5f + offsetPx * 0.6f).coerceIn(40f, (metrics.heightPx - 40).coerceAtLeast(40).toFloat())
-        val newTarget = ClickTarget(
-            id = nextTargetId++,
-            index = targets.size + 1,
-            x = sx,
-            y = sy,
-            intervalMs = settings.defaultIntervalMs,
-            pressDurationMs = settings.defaultPressDurationMs,
-            microJitter = settings.defaultMicroJitter,
-            enabled = true,
-            actionType = ActionType.TAP,
-            repeatCount = ClickTarget.defaultRepeatFor(activeExecutionMode)
-        )
-        newTarget.setStartPixel(sx, sy, metrics.widthPx, metrics.heightPx)
-        targets += newTarget
-        selectedTargetId = newTarget.id
-        attachSingleAnchor(newTarget)
-        persistCurrentTargets()
-        refreshAnchorVisuals()
-        if (tunePanelView != null) {
-            showOrUpdateTunePanel(forceShow = true)
-        } else {
-            scheduleAutoCollapse(IDLE_COLLAPSE_DELAY_MS)
-        }
-    }
-
-    override fun onRemoveTarget() {
-        if (activeIsRawMacro) {
-            Toast.makeText(this, "原始录宏方案不支持手动增删锚点", Toast.LENGTH_SHORT).show()
-            scheduleAutoCollapse(IDLE_COLLAPSE_DELAY_MS)
-            return
-        }
-        if (targets.isEmpty()) return
-        if (isClicking) {
-            stopClickingInternal()
-        }
-        val removeId = if (targets.any { it.id == selectedTargetId }) {
-            selectedTargetId
-        } else {
-            targets.last().id
-        }
-        targets.removeAll { it.id == removeId }
-        anchorViews.remove(removeId)?.let { view ->
-            try {
-                windowManager.removeViewImmediate(view)
-            } catch (_: Throwable) {
-            }
-        }
-        anchorLps.remove(removeId)
-        endAnchorViews.remove(removeId)?.let { view ->
-            try {
-                windowManager.removeViewImmediate(view)
-            } catch (_: Throwable) {
-            }
-        }
-        endAnchorLps.remove(removeId)
-        selectedTargetId = targets.lastOrNull()?.id ?: -1
-        persistCurrentTargets()
-        refreshAnchorVisuals()
-        syncTargetTriggerConfig()
-        if (targets.isEmpty()) {
-            dismissTunePanel()
-            scheduleAutoCollapse(IDLE_COLLAPSE_DELAY_MS)
-        } else if (tunePanelView != null) {
-            showOrUpdateTunePanel(forceShow = true)
-        } else {
-            scheduleAutoCollapse(IDLE_COLLAPSE_DELAY_MS)
-        }
-    }
-
-    override fun onToggleLockEdit() {
-        if (isClicking && isLocked) {
-            stopClickingInternal()
-        }
-        applyLockMode(!isLocked)
-        scheduleAutoCollapse(IDLE_COLLAPSE_DELAY_MS)
     }
 
     private fun ensureNormalOverlayAttached() {
         if (normalOverlayAttached) return
         normalOverlayAttached = true
         val settings = ClickConfigStore.loadSettings(this)
-        isLocked = settings.autoLockOnStart
+        anchorManager.isLocked = settings.autoLockOnStart
         lastAutoLockOnStart = settings.autoLockOnStart
-        showMacroTrajectoriesPref = settings.showMacroTrajectories
+        anchorManager.showMacroTrajectoriesPref = settings.showMacroTrajectories
         loadInitialTargets()
-        syncSwipeConnectorLayer()
-        attachAllAnchors()
-        attachControlBar()
+        anchorManager.syncSwipeConnectorLayer()
+        anchorManager.attachAllAnchors()
+        overlayWindowManager.attachControlBar()
         OverlayStateHub.setOverlayVisible(this, true)
-        syncTargetTriggerConfig(preArmNative = true)
-        scheduleAutoCollapse(IDLE_COLLAPSE_DELAY_MS)
+        playbackController.syncTargetTriggerConfig(preArmNative = true)
+        overlayWindowManager.scheduleAutoCollapse(OverlayWindowManager.IDLE_COLLAPSE_DELAY_MS)
     }
 
     private fun enterRecordingMode(rawMacroMode: Boolean = false) {
@@ -2375,17 +776,17 @@ class OverlayService : Service(), ControlBarView.Listener {
             }
             return
         }
-        if (isClicking) {
-            stopClickingInternal()
+        if (playbackController.isClicking) {
+            playbackController.stopClicking()
         }
         ShizukuController.clearTargetTriggerConfigAsync()
-        cancelAutoCollapse()
+        overlayWindowManager.cancelAutoCollapse()
         resumeOverlayAfterRecord = normalOverlayAttached
         if (normalOverlayAttached) {
-            dismissTunePanel()
-            removeAllAnchorWindows()
-            removeSwipeConnectorLayer()
-            removeControlBar()
+            overlayWindowManager.dismissTunePanel()
+            anchorManager.removeAllAnchorWindows()
+            anchorManager.removeSwipeConnectorLayer()
+            overlayWindowManager.removeControlBar()
             normalOverlayAttached = false
         }
 
@@ -2465,553 +866,178 @@ class OverlayService : Service(), ControlBarView.Listener {
         }
     }
 
-    override fun onCloseOverlay() {
-        cancelAutoCollapse()
+    private fun onScreenGeometryChanged() {
+        val metrics = ShizukuController.getDisplayScreenMetrics(this)
+        overlayWindowManager.onScreenGeometryChanged(metrics.widthPx, metrics.heightPx)
+        anchorManager.remapAndUpdateAnchors(metrics.widthPx, metrics.heightPx)
+        playbackController.syncTargetTriggerConfig()
+        playbackController.pushDisplayGeometryAndTargetsAsync()
+    }
+
+    // ---- ControlBarView.Listener ----
+
+    override fun onSwitchPreset() {
+        val presets = ClickConfigStore.loadPresets(this)
+        val groupFilter = ClickConfigStore.getOverlaySwitchGroup(this)
+        val switchable = ClickConfigStore.getSwitchablePresets(this, presets)
+        val active = ClickConfigStore.getActivePreset(this)
+        if (switchable.isEmpty()) {
+            val emptyMsg = if (groupFilter.isNotEmpty()) {
+                "分组「$groupFilter」内暂无可切换的未冻结方案"
+            } else {
+                "全部方案均已冻结，请在方案页右上角 ⋮ 菜单中解冻"
+            }
+            Toast.makeText(this, emptyMsg, Toast.LENGTH_SHORT).show()
+            overlayWindowManager.scheduleAutoCollapse(OverlayWindowManager.IDLE_COLLAPSE_DELAY_MS)
+            return
+        }
+        if (switchable.size == 1 && switchable[0].id == active.id) {
+            val msg = if (groupFilter.isNotEmpty()) {
+                "分组「$groupFilter」内仅 1 个未冻结方案「${active.name}」"
+            } else {
+                val frozenCount = (presets.size - 1).coerceAtLeast(0)
+                if (frozenCount > 0) {
+                    "当前仅 1 个未冻结方案「${active.name}」（其余 $frozenCount 个已冻结跳过）"
+                } else {
+                    "当前仅 1 个方案「${active.name}」，可在主界面新增方案"
+                }
+            }
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+            overlayWindowManager.scheduleAutoCollapse(OverlayWindowManager.IDLE_COLLAPSE_DELAY_MS)
+            return
+        }
+        val wasClicking = playbackController.isClicking
+        val (newIdx, total, nextPreset) = ClickConfigStore.switchToNextPreset(this)
+        replaceTargetsWithActivePreset()
+        OverlayStateHub.bumpConfigVersion()
+        if (wasClicking) {
+            playbackController.continueClickingAfterPresetSwitch(
+                showToast = true,
+                switchIdx = newIdx,
+                switchTotal = total,
+                presetName = nextPreset.name
+            )
+        } else {
+            val countLabel = if (nextPreset.isRawMacro) "录宏" else "${anchorManager.targets.size} 点"
+            Toast.makeText(
+                this,
+                "切换方案 ${newIdx + 1}/$total：${nextPreset.name} ($countLabel)",
+                Toast.LENGTH_SHORT
+            ).show()
+            overlayWindowManager.scheduleAutoCollapse(OverlayWindowManager.IDLE_COLLAPSE_DELAY_MS)
+        }
+    }
+
+    override fun onToggleToolsExpanded() {
+        overlayWindowManager.toggleToolsExpanded()
+    }
+
+    override fun onCollapseRequested() {
+        overlayWindowManager.collapseControlBar()
+    }
+
+    override fun onExpandRequested() {
+        overlayWindowManager.expandControlBar()
+    }
+
+    override fun onDragStart() {
+        overlayWindowManager.onDragStart()
+    }
+
+    override fun onDragMove(newLpX: Int, newLpY: Int, prevArmed: Boolean): Boolean =
+        overlayWindowManager.onDragMove(newLpX, newLpY, prevArmed)
+
+    override fun onDragEnd(shouldDestroy: Boolean) {
+        overlayWindowManager.onDragEnd(shouldDestroy)
+    }
+
+    override fun onTogglePlayStop() {
+        if (isOverlayFrozen) {
+            Toast.makeText(this, "悬浮窗已冻结，请先点击雪花键解冻", Toast.LENGTH_SHORT).show()
+            overlayWindowManager.scheduleAutoCollapse(OverlayWindowManager.IDLE_COLLAPSE_DELAY_MS)
+            return
+        }
+        playbackController.togglePlayStop()
+    }
+
+    override fun onAddTarget() {
+        if (activeIsRawMacro) {
+            Toast.makeText(this, "原始录宏方案不支持手动增删锚点", Toast.LENGTH_SHORT).show()
+            overlayWindowManager.scheduleAutoCollapse(OverlayWindowManager.IDLE_COLLAPSE_DELAY_MS)
+            return
+        }
+        if (playbackController.isClicking) {
+            playbackController.stopClicking()
+        }
+        if (anchorManager.isLocked) {
+            anchorManager.applyLockMode(false)
+        }
+        anchorManager.addDefaultTarget()
+        if (overlayWindowManager.tunePanelView != null) {
+            overlayWindowManager.showOrUpdateTunePanel(forceShow = true)
+        } else {
+            overlayWindowManager.scheduleAutoCollapse(OverlayWindowManager.IDLE_COLLAPSE_DELAY_MS)
+        }
+    }
+
+    override fun onRemoveTarget() {
+        if (activeIsRawMacro) {
+            Toast.makeText(this, "原始录宏方案不支持手动增删锚点", Toast.LENGTH_SHORT).show()
+            overlayWindowManager.scheduleAutoCollapse(OverlayWindowManager.IDLE_COLLAPSE_DELAY_MS)
+            return
+        }
+        if (anchorManager.targets.isEmpty()) return
+        if (playbackController.isClicking) {
+            playbackController.stopClicking()
+        }
+        anchorManager.removeSelectedOrLastTarget()
+        playbackController.syncTargetTriggerConfig()
+        if (anchorManager.targets.isEmpty()) {
+            overlayWindowManager.dismissTunePanel()
+            overlayWindowManager.scheduleAutoCollapse(OverlayWindowManager.IDLE_COLLAPSE_DELAY_MS)
+        } else if (overlayWindowManager.tunePanelView != null) {
+            overlayWindowManager.showOrUpdateTunePanel(forceShow = true)
+        } else {
+            overlayWindowManager.scheduleAutoCollapse(OverlayWindowManager.IDLE_COLLAPSE_DELAY_MS)
+        }
+    }
+
+    override fun onToggleLockEdit() {
+        if (playbackController.isClicking && anchorManager.isLocked) {
+            playbackController.stopClicking()
+        }
+        anchorManager.applyLockMode(!anchorManager.isLocked)
+        overlayWindowManager.scheduleAutoCollapse(OverlayWindowManager.IDLE_COLLAPSE_DELAY_MS)
+    }
+
+    override fun onToggleFreeze() {
+        isOverlayFrozen = !isOverlayFrozen
+        if (isOverlayFrozen && playbackController.isClicking) {
+            playbackController.stopClicking()
+        }
+        playbackController.syncTargetTriggerConfig()
+        overlayWindowManager.refreshControlBarState()
+        Toast.makeText(
+            this,
+            if (isOverlayFrozen) "悬浮窗已冻结：触发已屏蔽" else "悬浮窗已解冻",
+            Toast.LENGTH_SHORT
+        ).show()
+        overlayWindowManager.scheduleAutoCollapse(OverlayWindowManager.IDLE_COLLAPSE_DELAY_MS)
+    }
+
+    private fun dismissNormalOverlay() {
+        overlayWindowManager.cancelAutoCollapse()
         macroRecordOverlay?.dismissAll()
         macroRecordOverlay = null
         if (quickTriggerManager?.hasAny() == true) {
-            if (runningQuickTriggerPresetId == null) {
-                stopClickingInternal()
+            if (playbackController.runningQuickTriggerPresetId == null) {
+                playbackController.stopClicking()
             }
             detachNormalOverlayOnly()
         } else {
-            stopClickingInternal()
+            playbackController.stopClicking()
             stopSelf()
         }
-    }
-
-    override fun onDragMove(newLpX: Int, newLpY: Int) {
-        val bar = controlBarView ?: return
-        val lp = controlBarLp ?: return
-        val screenW = if (dragScreenWidthPx > 0) dragScreenWidthPx else {
-            ShizukuController.getDisplayScreenMetrics(this).also {
-                dragScreenWidthPx = it.widthPx
-                dragScreenHeightPx = it.heightPx
-            }.widthPx
-        }
-        val screenH = dragScreenHeightPx.coerceAtLeast(1)
-        val w = bar.getCurrentWidthPx()
-        val h = bar.getCurrentHeightPx()
-        lp.x = newLpX.coerceIn(0, (screenW - w).coerceAtLeast(0))
-        lp.y = newLpY.coerceIn(0, (screenH - h).coerceAtLeast(0))
-        bar.syncWindowPosition(lp.x, lp.y)
-        dockRight = (lp.x + w / 2) >= (screenW / 2)
-        bar.setDockRight(dockRight)
-        windowManager.updateViewLayout(bar, lp)
-    }
-
-    override fun onDragEnd() {
-        val bar = controlBarView ?: return
-        val lp = controlBarLp ?: return
-        val screenW = if (dragScreenWidthPx > 0) dragScreenWidthPx else {
-            ShizukuController.getDisplayScreenMetrics(this).widthPx
-        }
-        dragScreenWidthPx = 0
-        dragScreenHeightPx = 0
-        val w = bar.getCurrentWidthPx()
-        dockRight = (lp.x + w / 2) >= (screenW / 2)
-        bar.setDockRight(dockRight)
-
-        if (isBarCollapsed) {
-            val targetX = if (dockRight) (screenW - w).coerceAtLeast(0) else 0
-            animateControlBarPosX(targetX) {
-                ClickConfigStore.saveControlBarCollapseState(this, true, dockRight)
-                syncTargetTriggerConfig()
-            }
-        } else {
-            bar.syncWindowPosition(lp.x, lp.y)
-            ClickConfigStore.saveControlBarPosition(this, lp.x, lp.y)
-            ClickConfigStore.saveControlBarCollapseState(this, false, dockRight)
-            syncTargetTriggerConfig()
-            scheduleAutoCollapse(IDLE_COLLAPSE_DELAY_MS)
-        }
-    }
-
-    /**
-     * Bug 3 Fix: Remaps normalized coords cleanly on rotation without truncating/saving clamped portrait pixels.
-     */
-    private fun onScreenGeometryChanged() {
-        dragScreenWidthPx = 0
-        dragScreenHeightPx = 0
-        val metrics = ShizukuController.getDisplayScreenMetrics(this)
-        val bar = controlBarView
-        val barLp = controlBarLp
-        if (bar != null && barLp != null) {
-            cancelBarSprings()
-            currentMorphProgress = if (isBarCollapsed) 0f else 1f
-            bar.setCollapsed(isBarCollapsed, dockRight)
-            val w = bar.getCurrentWidthPx()
-            val h = bar.getCurrentHeightPx()
-            barLp.width = w
-            barLp.height = h
-            barLp.x = if (isBarCollapsed) {
-                if (dockRight) (metrics.widthPx - w).coerceAtLeast(0) else 0
-            } else {
-                barLp.x.coerceIn(0, (metrics.widthPx - w).coerceAtLeast(0))
-            }
-            if (!isBarCollapsed) {
-                dockRight = (barLp.x + w / 2) >= (metrics.widthPx / 2)
-                bar.setDockRight(dockRight)
-            }
-            barLp.y = barLp.y.coerceIn(0, (metrics.heightPx - h).coerceAtLeast(0))
-            bar.syncWindowPosition(barLp.x, barLp.y)
-            windowManager.updateViewLayout(bar, barLp)
-        }
-
-        for (t in targets) {
-            t.remapToScreen(metrics.widthPx, metrics.heightPx)
-            val view = anchorViews[t.id]
-            val lp = anchorLps[t.id]
-            if (view != null && lp != null) {
-                lp.x = (t.x - view.halfSizePx).roundToInt()
-                lp.y = (t.y - view.halfSizePx).roundToInt()
-                view.syncWindowPosition(lp.x, lp.y)
-                windowManager.updateViewLayout(view, lp)
-            }
-            val endView = endAnchorViews[t.id]
-            val endLp = endAnchorLps[t.id]
-            if (endView != null && endLp != null) {
-                endLp.x = (t.endX - endView.halfSizePx).roundToInt()
-                endLp.y = (t.endY - endView.halfSizePx).roundToInt()
-                endView.syncWindowPosition(endLp.x, endLp.y)
-                windowManager.updateViewLayout(endView, endLp)
-            }
-        }
-        swipeConnectorView?.updateExpandedSwipes(
-            entries = buildExpandedDisplayEntries(),
-            isRunning = isClicking,
-            isLocked = isLocked,
-            showMacros = !shouldHideCurrentMacroOverlay(),
-            macroAlphaScale = computeMacroAlphaScale()
-        )
-        syncTargetTriggerConfig()
-
-        serviceScope.launch(Dispatchers.IO) {
-            ShizukuController.updateDisplayMetrics()
-            if (isClicking) {
-                ShizukuController.updateTargets(
-                    targets = targets.map { it.copy() },
-                    executionMode = activeExecutionMode,
-                    presetLoopCount = activePresetLoopCount
-                )
-            }
-        }
-    }
-
-    private fun pushTargetsToServiceAsync() {
-        val snapshot = targets.map { it.copy() }
-        val modeSnapshot = activeExecutionMode
-        val loopSnapshot = activePresetLoopCount
-        serviceScope.launch(Dispatchers.IO) {
-            ShizukuController.updateTargets(
-                targets = snapshot,
-                executionMode = modeSnapshot,
-                presetLoopCount = loopSnapshot
-            )
-        }
-    }
-
-    private fun dismissTunePanel() {
-        val panel = tunePanelView ?: return
-        try {
-            windowManager.removeViewImmediate(panel)
-        } catch (_: Throwable) {
-        }
-        tunePanelView = null
-        tunePanelLp = null
-        refreshControlBarState()
-    }
-
-    private fun showOrUpdateTunePanel(forceShow: Boolean) {
-        if (!forceShow && tunePanelView == null) return
-        val target = targets.firstOrNull { it.id == selectedTargetId && it.actionType != ActionType.SUB_PRESET }
-            ?: targets.firstOrNull { it.actionType != ActionType.SUB_PRESET }?.also { selectedTargetId = it.id }
-            ?: return
-
-        cancelAutoCollapse()
-        dismissTunePanel()
-
-        val colors = themeColors
-        val settings = ClickConfigStore.loadSettings(this)
-        val d = resources.displayMetrics.density
-        val pad = (14f * d).roundToInt()
-        val panelWidth = (268f * d).roundToInt()
-        val themedCtx = colors.themedContext
-
-        val root = LinearLayout(themedCtx).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, pad)
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = 22f * d
-                setColor(colors.surfaceContainerHigh)
-                setStroke((1f * d).roundToInt().coerceAtLeast(1), colors.outlineVariant)
-            }
-        }
-
-        val titleRow = LinearLayout(themedCtx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val titleTv = TextView(themedCtx).apply {
-            text = "手势 #${target.index}  (${target.x.roundToInt()}, ${target.y.roundToInt()})"
-            setTextColor(colors.onSurface)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
-            paint.isFakeBoldText = true
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val closeTv = TextView(themedCtx).apply {
-            text = "完成"
-            isClickable = true
-            setTextColor(colors.onPrimaryContainer)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            paint.isFakeBoldText = true
-            setPadding((12f * d).roundToInt(), (5f * d).roundToInt(), (12f * d).roundToInt(), (5f * d).roundToInt())
-            val pillBg = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = 14f * d
-                setColor(colors.primaryContainer)
-            }
-            background = colors.createRippleDrawable(pillBg)
-            setOnClickListener {
-                dismissTunePanel()
-                scheduleAutoCollapse(IDLE_COLLAPSE_DELAY_MS)
-            }
-        }
-        titleRow.addView(titleTv)
-        titleRow.addView(closeTv)
-        root.addView(titleRow)
-
-        // Gesture Action Type selector (连点 / 滑动 / 长按)
-        val gestureLabel = TextView(themedCtx).apply {
-            text = "手势类型"
-            setTextColor(colors.onSurfaceVariant)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(0, (8f * d).roundToInt(), 0, (4f * d).roundToInt())
-        }
-        root.addView(gestureLabel)
-
-        val gestureRow = LinearLayout(themedCtx).apply { orientation = LinearLayout.HORIZONTAL }
-        listOf(ActionType.TAP, ActionType.SWIPE, ActionType.HOLD).forEach { act ->
-            gestureRow.addView(createChipButton(themedCtx, act.label, target.actionType == act, colors) {
-                if (target.actionType != act) {
-                    target.actionType = act
-                    if (act == ActionType.TAP) {
-                        target.intervalMs = settings.defaultIntervalMs
-                        target.pressDurationMs = settings.defaultPressDurationMs
-                    }
-                    attachSingleAnchor(target)
-                    persistCurrentTargets()
-                    refreshAnchorVisuals()
-                    bringControlBarToFrontIfNeeded()
-                    if (isClicking) pushTargetsToServiceAsync()
-                    showOrUpdateTunePanel(forceShow = true)
-                }
-            })
-        }
-        root.addView(gestureRow)
-
-        // Preset Execution Mode row (并发 / 顺序连招)
-        val execRow = LinearLayout(themedCtx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, (6f * d).roundToInt(), 0, 0)
-        }
-        ExecutionMode.entries.forEach { mode ->
-            execRow.addView(createChipButton(themedCtx, mode.label, activeExecutionMode == mode, colors) {
-                if (activeExecutionMode != mode) {
-                    activeExecutionMode = mode
-                    ClickConfigStore.setPresetExecutionMode(this, activePresetId, mode)
-                    if (mode == ExecutionMode.SEQUENTIAL) {
-                        for (t in targets) if (t.repeatCount == 0) t.repeatCount = 1
-                    } else {
-                        for (t in targets) if (t.actionType != ActionType.SUB_PRESET && t.repeatCount == 1) t.repeatCount = 0
-                    }
-                    OverlayStateHub.bumpConfigVersion()
-                    if (isClicking) pushTargetsToServiceAsync()
-                    showOrUpdateTunePanel(forceShow = true)
-                }
-            })
-        }
-        root.addView(execRow)
-
-        if (target.actionType == ActionType.TAP) {
-            val globalTapInfoTv = TextView(themedCtx).apply {
-                text = "连点节拍: 间隔 ${settings.defaultIntervalMs}ms · 按压 ${settings.defaultPressDurationMs}ms\n（在主界面「调校 → 连点设置」统一调整）"
-                setTextColor(colors.onSurfaceVariant)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                setPadding(0, (10f * d).roundToInt(), 0, (2f * d).roundToInt())
-            }
-            root.addView(globalTapInfoTv)
-        } else {
-            // Interval section (SWIPE / HOLD only; TAP follows global 连点设置)
-            val intervalValueTv = TextView(themedCtx).apply {
-                text = "循环间隔: ${target.intervalMs} ms"
-                setTextColor(colors.onSurfaceVariant)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                setPadding(0, (9f * d).roundToInt(), 0, (4f * d).roundToInt())
-            }
-            root.addView(intervalValueTv)
-
-            val intervalPresetChips = mutableListOf<Pair<Long, TextView>>()
-            fun refreshIntervalPresetHighlight() {
-                intervalPresetChips.forEach { (preset, chip) ->
-                    styleChipButton(chip, selected = (target.intervalMs == preset), colors = colors)
-                }
-            }
-
-            val minIntervalForMode = if (activeExecutionMode == ExecutionMode.SEQUENTIAL) {
-                ClickTarget.MIN_STAGE_GAP_MS
-            } else {
-                ClickTarget.MIN_INTERVAL_MS
-            }
-            val intervalBtnRow = LinearLayout(themedCtx).apply { orientation = LinearLayout.HORIZONTAL }
-            listOf(-50L to "-50", -10L to "-10", 10L to "+10", 50L to "+50").forEach { (delta, label) ->
-                intervalBtnRow.addView(createChipButton(themedCtx, label, false, colors) {
-                    target.intervalMs = (target.intervalMs + delta)
-                        .coerceIn(minIntervalForMode, ClickTarget.MAX_INTERVAL_MS)
-                    intervalValueTv.text = "循环间隔: ${target.intervalMs} ms"
-                    refreshIntervalPresetHighlight()
-                    persistCurrentTargets()
-                    if (isClicking) pushTargetsToServiceAsync()
-                })
-            }
-            root.addView(intervalBtnRow)
-
-            val intervalPresetRow = LinearLayout(themedCtx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(0, (5f * d).roundToInt(), 0, 0)
-            }
-            val presetOptions = if (activeExecutionMode == ExecutionMode.SEQUENTIAL) {
-                listOf(0L, 30L, 80L, 200L)
-            } else {
-                listOf(10L, 30L, 80L, 200L)
-            }
-            presetOptions.forEach { preset ->
-                val label = if (preset == 0L) "无缝(0)" else "${preset}ms"
-                val chip = createChipButton(themedCtx, label, target.intervalMs == preset, colors) {
-                    target.intervalMs = preset
-                    intervalValueTv.text = "循环间隔: ${target.intervalMs} ms"
-                    refreshIntervalPresetHighlight()
-                    persistCurrentTargets()
-                    if (isClicking) pushTargetsToServiceAsync()
-                }
-                intervalPresetChips += preset to chip
-                intervalPresetRow.addView(chip)
-            }
-            root.addView(intervalPresetRow)
-
-            // Press or Swipe duration section
-            if (target.actionType == ActionType.SWIPE) {
-                val swipeValueTv = TextView(themedCtx).apply {
-                    text = "滑动耗时: ${target.swipeDurationMs} ms"
-                    setTextColor(colors.onSurfaceVariant)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                    setPadding(0, (9f * d).roundToInt(), 0, (4f * d).roundToInt())
-                }
-                root.addView(swipeValueTv)
-                val swipeChips = mutableListOf<Pair<Long, TextView>>()
-                val swipeRow = LinearLayout(themedCtx).apply { orientation = LinearLayout.HORIZONTAL }
-                listOf(150L, 320L, 600L, 1000L).forEach { preset ->
-                    val chip = createChipButton(themedCtx, "${preset}ms", target.swipeDurationMs == preset, colors) {
-                        target.swipeDurationMs = preset
-                        swipeValueTv.text = "滑动耗时: ${target.swipeDurationMs} ms"
-                        swipeChips.forEach { (p, c) -> styleChipButton(c, target.swipeDurationMs == p, colors) }
-                        persistCurrentTargets()
-                        if (isClicking) pushTargetsToServiceAsync()
-                    }
-                    swipeChips += preset to chip
-                    swipeRow.addView(chip)
-                }
-                root.addView(swipeRow)
-            } else {
-                val pressValueTv = TextView(themedCtx).apply {
-                    text = "长按时长(连招模式): ${target.pressDurationMs} ms"
-                    setTextColor(colors.onSurfaceVariant)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                    setPadding(0, (9f * d).roundToInt(), 0, (4f * d).roundToInt())
-                }
-                root.addView(pressValueTv)
-
-                val pressPresetChips = mutableListOf<Pair<Long, TextView>>()
-                val pressPresetRow = LinearLayout(themedCtx).apply { orientation = LinearLayout.HORIZONTAL }
-                listOf(300L, 800L, 1500L, 3000L).forEach { preset ->
-                    val chip = createChipButton(themedCtx, "${preset}ms", target.pressDurationMs == preset, colors) {
-                        target.pressDurationMs = preset
-                        pressValueTv.text = "长按时长(连招模式): ${target.pressDurationMs} ms"
-                        pressPresetChips.forEach { (p, c) -> styleChipButton(c, target.pressDurationMs == p, colors) }
-                        persistCurrentTargets()
-                        if (isClicking) pushTargetsToServiceAsync()
-                    }
-                    pressPresetChips += preset to chip
-                    pressPresetRow.addView(chip)
-                }
-                root.addView(pressPresetRow)
-            }
-        }
-
-        fun formatRepeatLabel(count: Int): String =
-            if (count <= 0) "循环次数: 无限 (0)" else "循环次数: $count 次"
-
-        // Per-node repeatCount section
-        val repeatValueTv = TextView(themedCtx).apply {
-            text = formatRepeatLabel(target.repeatCount)
-            setTextColor(colors.onSurfaceVariant)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            setPadding(0, (9f * d).roundToInt(), 0, (4f * d).roundToInt())
-        }
-        root.addView(repeatValueTv)
-
-        val repeatPresetChips = mutableListOf<Pair<Int, TextView>>()
-        fun refreshRepeatPresetHighlight() {
-            repeatPresetChips.forEach { (presetVal, chip) ->
-                styleChipButton(chip, selected = (target.repeatCount == presetVal), colors = colors)
-            }
-        }
-
-        val repeatStepRow = LinearLayout(themedCtx).apply { orientation = LinearLayout.HORIZONTAL }
-        listOf(-5 to "-5", -1 to "-1", 1 to "+1", 5 to "+5").forEach { (delta, label) ->
-            repeatStepRow.addView(createChipButton(themedCtx, label, false, colors) {
-                target.repeatCount = (target.repeatCount + delta)
-                    .coerceIn(ClickTarget.MIN_REPEAT_COUNT, ClickTarget.MAX_REPEAT_COUNT)
-                repeatValueTv.text = formatRepeatLabel(target.repeatCount)
-                refreshRepeatPresetHighlight()
-                persistCurrentTargets()
-                if (isClicking) pushTargetsToServiceAsync()
-            })
-        }
-        root.addView(repeatStepRow)
-
-        val repeatPresetRow = LinearLayout(themedCtx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, (5f * d).roundToInt(), 0, 0)
-        }
-        listOf(0 to "无限", 1 to "1次", 3 to "3次", 5 to "5次").forEach { (presetVal, chipLabel) ->
-            val chip = createChipButton(themedCtx, chipLabel, target.repeatCount == presetVal, colors) {
-                target.repeatCount = presetVal
-                repeatValueTv.text = formatRepeatLabel(target.repeatCount)
-                refreshRepeatPresetHighlight()
-                persistCurrentTargets()
-                if (isClicking) pushTargetsToServiceAsync()
-            }
-            repeatPresetChips += presetVal to chip
-            repeatPresetRow.addView(chip)
-        }
-        root.addView(repeatPresetRow)
-
-        val thumbTint = ColorStateList(
-            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-            intArrayOf(colors.onPrimary, colors.onSurfaceVariant)
-        )
-        val trackTint = ColorStateList(
-            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-            intArrayOf(colors.primary, colors.surfaceContainerHighest)
-        )
-
-        if (target.actionType == ActionType.TAP) {
-            val jitterSwitch = SwitchMaterial(themedCtx).apply {
-                text = "拟人高斯抖动 (±${settings.jitterRadiusPx.roundToInt()}px)"
-                setTextColor(colors.onSurface)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                setPadding(0, (6f * d).roundToInt(), 0, 0)
-                thumbTintList = thumbTint
-                trackTintList = trackTint
-                isChecked = target.microJitter
-                setOnCheckedChangeListener { _, checked ->
-                    target.microJitter = checked
-                    persistCurrentTargets()
-                    refreshAnchorVisuals()
-                    if (isClicking) pushTargetsToServiceAsync()
-                }
-            }
-            root.addView(jitterSwitch)
-        }
-
-        val enabledSwitch = SwitchMaterial(themedCtx).apply {
-            text = "启用该锚点"
-            setTextColor(colors.onSurface)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            thumbTintList = thumbTint
-            trackTintList = trackTint
-            isChecked = target.enabled
-            setOnCheckedChangeListener { _, checked ->
-                target.enabled = checked
-                persistCurrentTargets()
-                refreshAnchorVisuals()
-                if (isClicking) pushTargetsToServiceAsync()
-            }
-        }
-        root.addView(enabledSwitch)
-
-        val metrics = ShizukuController.getDisplayScreenMetrics(this)
-        val barLp = controlBarLp
-        val barWidth = controlBarView?.getCurrentWidthPx() ?: (52f * d).roundToInt()
-        val gap = (10f * d).roundToInt()
-        val preferredX = if (barLp != null) {
-            if (barLp.x + barWidth + gap + panelWidth <= metrics.widthPx) {
-                barLp.x + barWidth + gap
-            } else {
-                (barLp.x - gap - panelWidth).coerceAtLeast(8)
-            }
-        } else {
-            ((metrics.widthPx - panelWidth) / 2).coerceAtLeast(8)
-        }.coerceIn(0, (metrics.widthPx - panelWidth - 8).coerceAtLeast(0))
-        val preferredY = (barLp?.y ?: (metrics.heightPx * 0.2f).roundToInt())
-            .coerceIn(16, (metrics.heightPx - (320f * d).roundToInt()).coerceAtLeast(16))
-
-        val lp = createBaseOverlayParams(
-            panelWidth,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            touchable = true
-        ).apply {
-            x = preferredX
-            y = preferredY
-        }
-
-        windowManager.addView(root, lp)
-        tunePanelView = root
-        tunePanelLp = lp
-        refreshControlBarState()
-    }
-
-    private fun createChipButton(
-        ctx: Context,
-        label: String,
-        selected: Boolean,
-        colors: OverlayThemeColors,
-        onClick: () -> Unit
-    ): TextView {
-        val d = resources.displayMetrics.density
-        return TextView(ctx).apply {
-            text = label
-            gravity = Gravity.CENTER
-            isClickable = true
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            setPadding(0, (6f * d).roundToInt(), 0, (6f * d).roundToInt())
-            layoutParams = LinearLayout.LayoutParams(
-                0,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                1f
-            ).apply {
-                marginEnd = (5f * d).roundToInt()
-            }
-            styleChipButton(this, selected, colors)
-            setOnClickListener { onClick() }
-        }
-    }
-
-    private fun styleChipButton(chip: TextView, selected: Boolean, colors: OverlayThemeColors) {
-        val d = resources.displayMetrics.density
-        chip.setTextColor(if (selected) colors.onPrimaryContainer else colors.onSecondaryContainer)
-        chip.paint.isFakeBoldText = selected
-        val chipBg = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = 10f * d
-            setColor(if (selected) colors.primaryContainer else colors.secondaryContainer)
-            if (!selected) {
-                setStroke(1, colors.outlineVariant)
-            }
-        }
-        chip.background = colors.createRippleDrawable(chipBg)
     }
 
     companion object {
@@ -3037,8 +1063,5 @@ class OverlayService : Service(), ControlBarView.Listener {
         private const val CHANNEL_ID = "zero_interrupt_overlay_channel"
         private const val NOTIFICATION_ID = 2001
         private const val REQUEST_CODE_OPEN_PRESETS = 2002
-        private const val IDLE_COLLAPSE_DELAY_MS = 4500L
-        private const val START_COLLAPSE_DELAY_MS = 1500L
-        private const val RUN_CANCELLED_SENTINEL = -9999
     }
 }

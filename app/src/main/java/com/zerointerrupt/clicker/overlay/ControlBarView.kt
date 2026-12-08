@@ -52,12 +52,12 @@ class ControlBarView(
         fun onAddTarget()
         fun onRemoveTarget()
         fun onToggleLockEdit()
-        fun onCloseOverlay()
+        fun onToggleFreeze()
         fun onCollapseRequested()
         fun onExpandRequested()
         fun onDragStart()
-        fun onDragMove(newLpX: Int, newLpY: Int)
-        fun onDragEnd()
+        fun onDragMove(newLpX: Int, newLpY: Int, prevArmed: Boolean): Boolean
+        fun onDragEnd(shouldDestroy: Boolean)
     }
 
     private val density = resources.displayMetrics.density
@@ -86,6 +86,7 @@ class ControlBarView(
     private var dockRightState: Boolean = false
     private var runningState: Boolean = false
     private var lockedState: Boolean = false
+    private var frozenState: Boolean = false
     private var engineModeState: Int = TouchMuxUserService.MODE_IDLE
     private var activePresetIndex: Int = 0
     private var totalPresetCount: Int = 1
@@ -103,8 +104,8 @@ class ControlBarView(
     private val removeBg = ovalGradient()
     private val lockBtn: ImageView
     private val lockBg = ovalGradient()
-    private val closeBtn: ImageView
-    private val closeBg = ovalGradient()
+    private val freezeBtn: ImageView
+    private val freezeBg = ovalGradient()
     private val footerExpandView: ExpandToolsFooterView
     private val collapsedPillView: CollapsedEdgePillView
 
@@ -115,6 +116,7 @@ class ControlBarView(
     private var startLpX = 0
     private var startLpY = 0
     private var isDragging = false
+    private var isDismissArmed = false
 
     init {
         expandedContainer = LinearLayout(context).apply {
@@ -163,9 +165,9 @@ class ControlBarView(
         addBtn = createActionButton(R.drawable.ic_add, addBg) { listener.onAddTarget() }
         removeBtn = createActionButton(R.drawable.ic_remove, removeBg) { listener.onRemoveTarget() }
         lockBtn = createActionButton(R.drawable.ic_lock_open, lockBg) { listener.onToggleLockEdit() }
-        closeBtn = createActionButton(R.drawable.ic_close, closeBg) { listener.onCloseOverlay() }
+        freezeBtn = createActionButton(R.drawable.ic_snowflake, freezeBg) { listener.onToggleFreeze() }
 
-        listOf(addBtn, removeBtn, lockBtn, closeBtn).forEach { btn ->
+        listOf(addBtn, removeBtn, lockBtn, freezeBtn).forEach { btn ->
             secondaryToolsContainer.addView(
                 btn,
                 LinearLayout.LayoutParams(btnSizePx, btnSizePx).apply {
@@ -342,7 +344,7 @@ class ControlBarView(
         }
 
         val rippleTint = ColorStateList.valueOf(newColors.ripple)
-        listOf(playStopBtn, switchPresetBtn, addBtn, removeBtn, lockBtn, closeBtn).forEach { btn ->
+        listOf(playStopBtn, switchPresetBtn, addBtn, removeBtn, lockBtn, freezeBtn).forEach { btn ->
             (btn.background as? RippleDrawable)?.setColor(rippleTint)
         }
 
@@ -514,15 +516,17 @@ class ControlBarView(
     fun updateState(
         isRunning: Boolean,
         isLocked: Boolean,
+        isFrozen: Boolean,
         engineMode: Int,
         presetIndex: Int,
         presetCount: Int
     ) {
         runningState = isRunning
         lockedState = isLocked
+        frozenState = isFrozen
         engineModeState = engineMode
         activePresetIndex = presetIndex
-        totalPresetCount = presetCount.coerceAtLeast(1)
+        totalPresetCount = presetCount.coerceAtLeast(0)
         redrawButtonStates()
         headerCollapseView.invalidate()
         switchPresetBtn.invalidate()
@@ -538,13 +542,21 @@ class ControlBarView(
             playStopBtn.setImageResource(R.drawable.ic_stop)
             playStopBtn.setColorFilter(colors.onErrorContainer)
             playStopBg.setColor(colors.errorContainer)
+            playStopBtn.alpha = 1f
+        } else if (frozenState) {
+            playStopBtn.setImageResource(R.drawable.ic_play)
+            playStopBtn.setColorFilter(neutralFg)
+            playStopBg.setColor(neutralBg)
+            playStopBtn.alpha = 0.55f
         } else {
             playStopBtn.setImageResource(R.drawable.ic_play)
             playStopBtn.setColorFilter(colors.onPrimaryContainer)
             playStopBg.setColor(colors.primaryContainer)
+            playStopBtn.alpha = 1f
         }
 
-        if (totalPresetCount > 1) {
+        val canSwitch = totalPresetCount > 1 || (activePresetIndex < 0 && totalPresetCount >= 1)
+        if (canSwitch) {
             switchPresetBg.setColor(colors.secondaryContainer)
         } else {
             switchPresetBg.setColor(neutralBg)
@@ -566,8 +578,13 @@ class ControlBarView(
             lockBg.setColor(neutralBg)
         }
 
-        closeBg.setColor(ColorUtils.setAlphaComponent(colors.errorContainer, 110))
-        closeBtn.setColorFilter(colors.error)
+        if (frozenState) {
+            freezeBg.setColor(colors.primary)
+            freezeBtn.setColorFilter(colors.onPrimary)
+        } else {
+            freezeBg.setColor(neutralBg)
+            freezeBtn.setColorFilter(neutralFg)
+        }
     }
 
     private fun statusLedColor(): Int = when {
@@ -591,6 +608,7 @@ class ControlBarView(
                 val dy = ev.rawY - downRawY
                 if (hypot(dx, dy) >= touchSlop) {
                     isDragging = true
+                    isDismissArmed = false
                     listener.onDragStart()
                     return true
                 }
@@ -615,6 +633,7 @@ class ControlBarView(
                 val dy = event.rawY - downRawY
                 if (!isDragging && hypot(dx, dy) >= touchSlop) {
                     isDragging = true
+                    isDismissArmed = false
                     listener.onDragStart()
                 }
                 if (isDragging) {
@@ -622,13 +641,34 @@ class ControlBarView(
                     val ny = (startLpY + dy).roundToInt()
                     currentLpX = nx
                     currentLpY = ny
-                    listener.onDragMove(nx, ny)
+                    val nowArmed = listener.onDragMove(nx, ny, isDismissArmed)
+                    if (nowArmed != isDismissArmed) {
+                        isDismissArmed = nowArmed
+                        animate()
+                            .alpha(if (nowArmed) 0.55f else 1f)
+                            .setDuration(130L)
+                            .start()
+                        performHapticFeedback(
+                            if (nowArmed) android.view.HapticFeedbackConstants.LONG_PRESS
+                            else android.view.HapticFeedbackConstants.CLOCK_TICK
+                        )
+                    }
                 }
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val cancelled = event.actionMasked == MotionEvent.ACTION_CANCEL
                 if (isDragging) {
-                    listener.onDragEnd()
+                    val shouldDestroy = !cancelled && isDismissArmed
+                    if (shouldDestroy) {
+                        performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                    } else {
+                        animate().alpha(1f).setDuration(130L).start()
+                    }
+                    isDismissArmed = false
+                    listener.onDragEnd(shouldDestroy)
+                } else {
+                    isDismissArmed = false
                 }
                 isDragging = false
                 return true
@@ -651,6 +691,7 @@ class ControlBarView(
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textSize = 13f * density
         }
+        private val snowflakeDrawable = ContextCompat.getDrawable(context, R.drawable.ic_snowflake)?.mutate()
         private val arcRect = RectF()
 
         override fun onDraw(canvas: Canvas) {
@@ -658,18 +699,31 @@ class ControlBarView(
             val cx = width * 0.5f
             val cy = height * 0.5f
             val r = 11.5f * density
-            val fg = if (totalPresetCount > 1) colors.onSecondaryContainer else colors.onSurfaceVariant
+            val canSwitch = totalPresetCount > 1 || (activePresetIndex < 0 && totalPresetCount >= 1)
+            val fg = if (canSwitch) colors.onSecondaryContainer else colors.onSurfaceVariant
 
             arcPaint.color = ColorUtils.setAlphaComponent(fg, 200)
             arcRect.set(cx - r, cy - r, cx + r, cy + r)
-            // Two subtle symmetric arcs framing the preset number
+            // Two subtle symmetric arcs framing the preset number or frozen snowflake
             canvas.drawArc(arcRect, -55f, 110f, false, arcPaint)
             canvas.drawArc(arcRect, 125f, 110f, false, arcPaint)
 
-            labelPaint.color = fg
-            val fm = labelPaint.fontMetrics
-            val textY = cy - (fm.ascent + fm.descent) * 0.5f
-            canvas.drawText((activePresetIndex + 1).toString(), cx, textY, labelPaint)
+            if (activePresetIndex < 0) {
+                val icon = snowflakeDrawable
+                if (icon != null) {
+                    val half = (7.25f * density).roundToInt()
+                    val left = (cx - half).roundToInt()
+                    val top = (cy - half).roundToInt()
+                    icon.setTint(fg)
+                    icon.setBounds(left, top, left + half * 2, top + half * 2)
+                    icon.draw(canvas)
+                }
+            } else {
+                labelPaint.color = fg
+                val fm = labelPaint.fontMetrics
+                val textY = cy - (fm.ascent + fm.descent) * 0.5f
+                canvas.drawText((activePresetIndex + 1).toString(), cx, textY, labelPaint)
+            }
         }
     }
 

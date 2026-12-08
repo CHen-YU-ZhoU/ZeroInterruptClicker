@@ -50,6 +50,7 @@ data class MainUiState(
     val showMacroTrajectories: Boolean = true,
     val presets: List<ClickPreset>,
     val activePresetId: String,
+    val overlaySwitchGroup: String = "",
     val screenWidthPx: Int,
     val screenHeightPx: Int,
     val themeMode: Int = ClickGlobalSettings.THEME_SYSTEM,
@@ -116,6 +117,11 @@ data class MainScreenCallbacks(
     val onDeletePreset: (String) -> Unit,
     val onSetPresetExecutionMode: (String, ExecutionMode) -> Unit,
     val onSetPresetLoopCount: (String, Int) -> Unit,
+    val onSetPresetGroup: (String, String) -> Unit = { _, _ -> },
+    val onSetOverlaySwitchGroup: (String) -> Unit = {},
+    val onRenamePresetGroup: (String, String) -> Unit = { _, _ -> },
+    val onDeletePresetGroup: (String) -> Unit = {},
+    val onApplyPresetSpeed: (String, Float) -> Unit = { _, _ -> },
     val onExportPresetJson: (ClickPreset) -> Unit,
     val onImportPresetJson: (String) -> Unit,
     val onImportPresetScript: (String) -> Unit,
@@ -158,8 +164,6 @@ data class MainScreenCallbacks(
     val onLogCaptureEnabledChange: (Boolean) -> Unit = {},
     val onLogLevelChange: (Int) -> Unit = {},
     val onCaptureDiagnosticSnapshot: () -> Unit = {},
-    val onDeleteLogEntry: (Long) -> Unit = {},
-    val onClearAllLogs: () -> Unit = {},
     val onExportLogs: (List<AppLogEntry>) -> Unit = {},
     val onCheckUpdate: () -> Unit = {}
 )

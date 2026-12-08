@@ -232,11 +232,10 @@ class MacroRecordOverlay(
                     val presets = ClickConfigStore.loadPresets(context)
                     val metrics = ShizukuController.getDisplayScreenMetrics(context)
                     if (rawMacroMode) {
-                        val normalized = RawMacroCodec.normalizeRawJson(json, metrics.widthPx, metrics.heightPx)
-                        val summary = RawMacroCodec.summarize(normalized)
+                        val rawSummary = RawMacroCodec.summarize(json)
                         val suggestedName = "方案 ${ClickConfigStore.nextMainPresetNumber(presets)}"
                         withContext(Dispatchers.Main) {
-                            if (summary == null) {
+                            if (rawSummary == null) {
                                 stage = Stage.READY
                                 lastElapsedMs = 0L
                                 lastStrokes = 0
@@ -246,17 +245,20 @@ class MacroRecordOverlay(
                             } else {
                                 stage = Stage.PREVIEW
                                 removeBar()
-                                showRawMacroPreviewModal(suggestedName, normalized, summary)
+                                showRawMacroPreviewModal(suggestedName, json, rawSummary)
                             }
                         }
                     } else {
                         val settings = ClickConfigStore.loadSettings(context)
+                        val rawSummary = RawMacroCodec.summarize(json)
                         val compiled = MacroCompiler.compileFromJson(
                             rawJson = json,
                             existingPresets = presets,
                             fallbackScreenW = metrics.widthPx,
                             fallbackScreenH = metrics.heightPx,
-                            microJitter = settings.defaultMicroJitter
+                            microJitter = settings.defaultMicroJitter,
+                            speedMultiplier = 1.0f,
+                            trimEdgeBlank = true
                         )
                         withContext(Dispatchers.Main) {
                             if (compiled == null) {
@@ -270,7 +272,12 @@ class MacroRecordOverlay(
                                 activePlan = compiled
                                 stage = Stage.PREVIEW
                                 removeBar()
-                                showPreviewModal(compiled)
+                                showPreviewModal(
+                                    rawCapturedJson = json,
+                                    plan = compiled,
+                                    leadBlankMs = rawSummary?.leadBlankMs ?: 0L,
+                                    tailBlankMs = rawSummary?.tailBlankMs ?: 0L
+                                )
                             }
                         }
                     }
@@ -291,7 +298,12 @@ class MacroRecordOverlay(
         onFinished(false, false)
     }
 
-    private fun showPreviewModal(plan: MacroCompiledPlan) {
+    private fun showPreviewModal(
+        rawCapturedJson: String,
+        plan: MacroCompiledPlan,
+        leadBlankMs: Long,
+        tailBlankMs: Long
+    ) {
         removePreview()
         val metrics = ShizukuController.getDisplayScreenMetrics(context)
         val d = context.resources.displayMetrics.density
@@ -304,6 +316,8 @@ class MacroRecordOverlay(
             context = context,
             themeColors = colors,
             plan = plan,
+            leadBlankMs = leadBlankMs,
+            tailBlankMs = tailBlankMs,
             maxModalHeightPx = maxModalHeightPx,
             onRetake = {
                 activePlan = null
@@ -316,8 +330,24 @@ class MacroRecordOverlay(
                 removePreview()
                 onFinished(false, false)
             },
-            onSave = { customName, loopCount, openPresets ->
-                val finalPlan = plan.withCustomMainName(customName).withLoopCount(loopCount)
+            onSave = { customName, loopCount, speedMultiplier, trimEdgeBlank, openPresets ->
+                val settings = ClickConfigStore.loadSettings(context)
+                val existing = ClickConfigStore.loadPresets(context)
+                val compiledToSave = if (!trimEdgeBlank) {
+                    MacroCompiler.compileFromJson(
+                        rawJson = rawCapturedJson,
+                        existingPresets = existing,
+                        fallbackScreenW = metrics.widthPx,
+                        fallbackScreenH = metrics.heightPx,
+                        microJitter = settings.defaultMicroJitter,
+                        speedMultiplier = 1.0f,
+                        trimEdgeBlank = false
+                    ) ?: plan
+                } else {
+                    plan
+                }
+                val finalPlan = compiledToSave.withCustomMainName(customName).withLoopCount(loopCount)
+                finalPlan.mainPreset.playbackSpeed = speedMultiplier
                 val savedMain = ClickConfigStore.createPresetBatchAndActivate(
                     context = context,
                     subPresets = finalPlan.subPresets,
@@ -354,7 +384,7 @@ class MacroRecordOverlay(
 
     private fun showRawMacroPreviewModal(
         suggestedName: String,
-        normalizedJson: String,
+        rawCapturedJson: String,
         summary: RawMacroSummary
     ) {
         removePreview()
@@ -362,12 +392,15 @@ class MacroRecordOverlay(
         val d = context.resources.displayMetrics.density
         val dialogWidth = minOf(metrics.widthPx - (32f * d).roundToInt(), (368f * d).roundToInt())
             .coerceAtLeast((260f * d).roundToInt())
+        val maxModalHeightPx = (metrics.heightPx * 0.80f).roundToInt()
+            .coerceAtLeast((280f * d).roundToInt())
 
         val modal = RawMacroPreviewOverlayView(
             context = context,
             themeColors = colors,
             suggestedName = suggestedName,
             summary = summary,
+            maxModalHeightPx = maxModalHeightPx,
             onRetake = {
                 removePreview()
                 stage = Stage.READY
@@ -377,19 +410,27 @@ class MacroRecordOverlay(
                 removePreview()
                 onFinished(false, false)
             },
-            onSave = { customName, loopCount, openPresets ->
+            onSave = { customName, loopCount, speedMultiplier, trimEdgeBlank, openPresets ->
                 val cleanName = customName.trim().ifEmpty { suggestedName }
+                val transformedJson = RawMacroCodec.transformRawJson(
+                    rawJson = rawCapturedJson,
+                    speedMultiplier = 1.0f,
+                    trimEdgeBlank = trimEdgeBlank,
+                    fallbackW = metrics.widthPx,
+                    fallbackH = metrics.heightPx
+                ).ifBlank { RawMacroCodec.normalizeRawJson(rawCapturedJson, metrics.widthPx, metrics.heightPx) }
                 val savedMain = ClickConfigStore.createPreset(
                     context = context,
                     name = cleanName,
                     initialTargets = emptyList(),
                     executionMode = ExecutionMode.SEQUENTIAL,
                     presetLoopCount = loopCount,
+                    playbackSpeed = speedMultiplier,
                     isFrozen = false,
                     parentPresetId = "",
                     isRecordedMacro = true,
                     isRawMacro = true,
-                    rawMacroJson = normalizedJson,
+                    rawMacroJson = transformedJson,
                     activate = true
                 )
                 removePreview()
@@ -674,10 +715,18 @@ private class RecordPreviewOverlayView(
     context: Context,
     private val themeColors: OverlayThemeColors,
     private val plan: MacroCompiledPlan,
+    private val leadBlankMs: Long,
+    private val tailBlankMs: Long,
     private val maxModalHeightPx: Int,
     private val onRetake: () -> Unit,
     private val onCancel: () -> Unit,
-    private val onSave: (customName: String, loopCount: Int, openPresetsTab: Boolean) -> Unit
+    private val onSave: (
+        customName: String,
+        loopCount: Int,
+        speedMultiplier: Float,
+        trimEdgeBlank: Boolean,
+        openPresetsTab: Boolean
+    ) -> Unit
 ) : LinearLayout(context) {
 
     private val d = resources.displayMetrics.density
@@ -741,17 +790,24 @@ private class RecordPreviewOverlayView(
             orientation = VERTICAL
         }
 
-        // Summary line
-        val durStr = formatDurationShort(plan.totalDurationMs)
+        // Summary line (live-updated when speed or edge-blank trim changes)
         val subCount = plan.subPresets.size
-        val summaryParts = mutableListOf("耗时 $durStr", "${plan.rawStrokeCount} 笔原操作", "共 ${plan.mainPreset.targets.size} 步")
-        if (subCount > 0) summaryParts += "生成 $subCount 个并发子方案"
         val summaryTv = TextView(context).apply {
-            text = summaryParts.joinToString(" · ")
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             setTextColor(themeColors.onSurfaceVariant)
             setPadding(0, (4f * d).roundToInt(), 0, (4f * d).roundToInt())
         }
+        var selectedSpeed = 1.0f
+        var trimEdgeBlank = true
+        fun refreshSummary() {
+            val baseMs = plan.totalDurationMs + if (trimEdgeBlank) 0L else tailBlankMs
+            val effMs = Math.round(baseMs / selectedSpeed.toDouble()).coerceAtLeast(8L)
+            val durStr = formatDurationShort(effMs)
+            val parts = mutableListOf("耗时 $durStr", "${plan.rawStrokeCount} 笔原操作", "共 ${plan.mainPreset.targets.size} 步")
+            if (subCount > 0) parts += "生成 $subCount 个并发子方案"
+            summaryTv.text = parts.joinToString(" · ")
+        }
+        refreshSummary()
         bodyContent.addView(summaryTv)
 
         if (plan.mergedContinuousHolds > 0) {
@@ -866,6 +922,87 @@ private class RecordPreviewOverlayView(
             )
         }
         bodyContent.addView(loopRow)
+
+        // Speed multiplier row (0.5x ~ 2x)
+        val speedRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, (8f * d).roundToInt())
+        }
+        speedRow.addView(
+            TextView(context).apply {
+                text = "播放倍速"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextColor(themeColors.onSurfaceVariant)
+                layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+            }
+        )
+        val speedChips = mutableListOf<Pair<Float, TextView>>()
+        listOf(0.5f to "0.5x", 0.75f to "0.75x", 1.0f to "1x", 1.5f to "1.5x", 2.0f to "2x").forEach { (spd, label) ->
+            val chip = TextView(context).apply {
+                text = label
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                setPadding((8f * d).roundToInt(), (5f * d).roundToInt(), (8f * d).roundToInt(), (5f * d).roundToInt())
+                setOnClickListener {
+                    selectedSpeed = spd
+                    speedChips.forEach { (v, c) -> styleLoopChip(c, v == selectedSpeed) }
+                    refreshSummary()
+                }
+            }
+            styleLoopChip(chip, spd == selectedSpeed)
+            speedChips += spd to chip
+            speedRow.addView(
+                chip,
+                LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = (4f * d).roundToInt()
+                }
+            )
+        }
+        bodyContent.addView(speedRow)
+
+        // Trim leading/trailing blank toggle row
+        val totalBlankMs = leadBlankMs + tailBlankMs
+        val trimRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, (8f * d).roundToInt())
+        }
+        trimRow.addView(
+            TextView(context).apply {
+                text = if (totalBlankMs >= 100L) {
+                    "裁剪首尾空白 (${formatDurationShort(totalBlankMs)})"
+                } else {
+                    "裁剪首尾空白"
+                }
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextColor(themeColors.onSurfaceVariant)
+                layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+            }
+        )
+        val trimChips = mutableListOf<Pair<Boolean, TextView>>()
+        listOf(true to "自动裁剪", false to "保留留白").forEach { (flag, label) ->
+            val chip = TextView(context).apply {
+                text = label
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                setPadding((10f * d).roundToInt(), (5f * d).roundToInt(), (10f * d).roundToInt(), (5f * d).roundToInt())
+                setOnClickListener {
+                    trimEdgeBlank = flag
+                    trimChips.forEach { (v, c) -> styleLoopChip(c, v == trimEdgeBlank) }
+                    refreshSummary()
+                }
+            }
+            styleLoopChip(chip, flag == trimEdgeBlank)
+            trimChips += flag to chip
+            trimRow.addView(
+                chip,
+                LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = (6f * d).roundToInt()
+                }
+            )
+        }
+        bodyContent.addView(trimRow)
 
         // Scrollable step breakdown list (capped to keep preview snappy on long macros)
         val allTemp = plan.subPresets + plan.mainPreset
@@ -1014,7 +1151,7 @@ private class RecordPreviewOverlayView(
         )
         btnRow.addView(
             makeActionBtn("进方案页", themeColors.primaryContainer, themeColors.onPrimaryContainer) {
-                onSave(nameInput.text.toString(), selectedLoopCount, true)
+                onSave(nameInput.text.toString(), selectedLoopCount, selectedSpeed, trimEdgeBlank, true)
             },
             LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
                 marginEnd = (6f * d).roundToInt()
@@ -1022,7 +1159,7 @@ private class RecordPreviewOverlayView(
         )
         btnRow.addView(
             makeActionBtn("保存并使用", themeColors.primary, themeColors.onPrimary) {
-                onSave(nameInput.text.toString(), selectedLoopCount, false)
+                onSave(nameInput.text.toString(), selectedLoopCount, selectedSpeed, trimEdgeBlank, false)
             }
         )
         addView(btnRow)
@@ -1044,12 +1181,32 @@ private class RawMacroPreviewOverlayView(
     private val themeColors: OverlayThemeColors,
     private val suggestedName: String,
     private val summary: RawMacroSummary,
+    private val maxModalHeightPx: Int,
     private val onRetake: () -> Unit,
     private val onCancel: () -> Unit,
-    private val onSave: (customName: String, loopCount: Int, openPresetsTab: Boolean) -> Unit
+    private val onSave: (
+        customName: String,
+        loopCount: Int,
+        speedMultiplier: Float,
+        trimEdgeBlank: Boolean,
+        openPresetsTab: Boolean
+    ) -> Unit
 ) : LinearLayout(context) {
 
     private val d = resources.displayMetrics.density
+    private val headerHeightReservePx = (132f * d).roundToInt()
+    private val bodyScroll: MaxHeightScrollView
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val availH = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) {
+            maxModalHeightPx
+        } else {
+            minOf(MeasureSpec.getSize(heightMeasureSpec), maxModalHeightPx)
+        }
+        bodyScroll.maxHeightPx = (availH - headerHeightReservePx).coerceAtLeast((110f * d).roundToInt())
+        val cappedHeightSpec = MeasureSpec.makeMeasureSpec(availH, MeasureSpec.AT_MOST)
+        super.onMeasure(widthMeasureSpec, cappedHeightSpec)
+    }
 
     init {
         orientation = VERTICAL
@@ -1086,21 +1243,38 @@ private class RawMacroPreviewOverlayView(
         header.addView(closeIv)
         addView(header)
 
-        val durStr = if (summary.totalDurationMs >= 1000L) {
-            val sec = summary.totalDurationMs / 1000.0
-            if (summary.totalDurationMs % 1000L == 0L) "${summary.totalDurationMs / 1000L}秒" else String.format(Locale.US, "%.2f秒", sec)
-        } else {
-            "${summary.totalDurationMs}ms"
+        bodyScroll = MaxHeightScrollView(
+            context,
+            (maxModalHeightPx - headerHeightReservePx).coerceAtLeast((140f * d).roundToInt())
+        ).apply {
+            isVerticalScrollBarEnabled = true
         }
-        addView(
-            TextView(context).apply {
-                text = "耗时 $durStr · ${summary.strokeCount} 笔原操作 · ${summary.pointCount} 个采样点"
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                setTextColor(themeColors.onSurfaceVariant)
-                setPadding(0, (4f * d).roundToInt(), 0, (4f * d).roundToInt())
-            }
-        )
-        addView(
+        val bodyContent = LinearLayout(context).apply {
+            orientation = VERTICAL
+        }
+
+        var selectedSpeed = 1.0f
+        var trimEdgeBlank = true
+        fun fmtDur(ms: Long): String = if (ms >= 1000L) {
+            val sec = ms / 1000.0
+            if (ms % 1000L == 0L) "${ms / 1000L}秒" else String.format(Locale.US, "%.2f秒", sec)
+        } else {
+            "${ms}ms"
+        }
+
+        val summaryTv = TextView(context).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextColor(themeColors.onSurfaceVariant)
+            setPadding(0, (4f * d).roundToInt(), 0, (4f * d).roundToInt())
+        }
+        fun refreshSummary() {
+            val extraBlank = if (trimEdgeBlank) 0L else (summary.leadBlankMs + summary.tailBlankMs)
+            val effMs = Math.round((summary.totalDurationMs + extraBlank) / selectedSpeed.toDouble()).coerceAtLeast(8L)
+            summaryTv.text = "耗时 ${fmtDur(effMs)} · ${summary.strokeCount} 笔原操作 · ${summary.pointCount} 个采样点"
+        }
+        refreshSummary()
+        bodyContent.addView(summaryTv)
+        bodyContent.addView(
             TextView(context).apply {
                 text = "✓ 已完整保留原始触控轨迹与时序，播放时 1:1 复现"
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
@@ -1126,7 +1300,7 @@ private class RawMacroPreviewOverlayView(
                 setStroke(1, themeColors.outlineVariant)
             }
         }
-        addView(
+        bodyContent.addView(
             nameInput,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 topMargin = (4f * d).roundToInt()
@@ -1152,13 +1326,13 @@ private class RawMacroPreviewOverlayView(
             }
             override fun afterTextChanged(s: Editable?) = Unit
         })
-        addView(structureHint)
+        bodyContent.addView(structureHint)
 
-        var selectedLoopCount = 0
+        var selectedLoopCount = 1
         val loopRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, (14f * d).roundToInt())
+            setPadding(0, 0, 0, (8f * d).roundToInt())
         }
         loopRow.addView(
             TextView(context).apply {
@@ -1201,7 +1375,96 @@ private class RawMacroPreviewOverlayView(
                 }
             )
         }
-        addView(loopRow)
+        bodyContent.addView(loopRow)
+
+        // Speed multiplier row (0.5x ~ 2x)
+        val speedRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, (8f * d).roundToInt())
+        }
+        speedRow.addView(
+            TextView(context).apply {
+                text = "播放倍速"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextColor(themeColors.onSurfaceVariant)
+                layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+            }
+        )
+        val speedChips = mutableListOf<Pair<Float, TextView>>()
+        listOf(0.5f to "0.5x", 0.75f to "0.75x", 1.0f to "1x", 1.5f to "1.5x", 2.0f to "2x").forEach { (spd, label) ->
+            val chip = TextView(context).apply {
+                text = label
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                setPadding((8f * d).roundToInt(), (5f * d).roundToInt(), (8f * d).roundToInt(), (5f * d).roundToInt())
+                setOnClickListener {
+                    selectedSpeed = spd
+                    speedChips.forEach { (v, c) -> styleLoopChip(c, v == selectedSpeed) }
+                    refreshSummary()
+                }
+            }
+            styleLoopChip(chip, spd == selectedSpeed)
+            speedChips += spd to chip
+            speedRow.addView(
+                chip,
+                LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = (4f * d).roundToInt()
+                }
+            )
+        }
+        bodyContent.addView(speedRow)
+
+        // Trim leading/trailing blank toggle row
+        val totalBlankMs = summary.leadBlankMs + summary.tailBlankMs
+        val trimRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, (10f * d).roundToInt())
+        }
+        trimRow.addView(
+            TextView(context).apply {
+                text = if (totalBlankMs >= 100L) {
+                    "裁剪首尾空白 (${fmtDur(totalBlankMs)})"
+                } else {
+                    "裁剪首尾空白"
+                }
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextColor(themeColors.onSurfaceVariant)
+                layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+            }
+        )
+        val trimChips = mutableListOf<Pair<Boolean, TextView>>()
+        listOf(true to "自动裁剪", false to "保留留白").forEach { (flag, label) ->
+            val chip = TextView(context).apply {
+                text = label
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                setPadding((10f * d).roundToInt(), (5f * d).roundToInt(), (10f * d).roundToInt(), (5f * d).roundToInt())
+                setOnClickListener {
+                    trimEdgeBlank = flag
+                    trimChips.forEach { (v, c) -> styleLoopChip(c, v == trimEdgeBlank) }
+                    refreshSummary()
+                }
+            }
+            styleLoopChip(chip, flag == trimEdgeBlank)
+            trimChips += flag to chip
+            trimRow.addView(
+                chip,
+                LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = (6f * d).roundToInt()
+                }
+            )
+        }
+        bodyContent.addView(trimRow)
+
+        bodyScroll.addView(bodyContent)
+        addView(
+            bodyScroll,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = (6f * d).roundToInt()
+            }
+        )
 
         val btnRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
@@ -1233,7 +1496,7 @@ private class RawMacroPreviewOverlayView(
         )
         btnRow.addView(
             makeActionBtn("进方案页", themeColors.primaryContainer, themeColors.onPrimaryContainer) {
-                onSave(nameInput.text.toString(), selectedLoopCount, true)
+                onSave(nameInput.text.toString(), selectedLoopCount, selectedSpeed, trimEdgeBlank, true)
             },
             LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
                 marginEnd = (6f * d).roundToInt()
@@ -1241,7 +1504,7 @@ private class RawMacroPreviewOverlayView(
         )
         btnRow.addView(
             makeActionBtn("保存并使用", themeColors.primary, themeColors.onPrimary) {
-                onSave(nameInput.text.toString(), selectedLoopCount, false)
+                onSave(nameInput.text.toString(), selectedLoopCount, selectedSpeed, trimEdgeBlank, false)
             }
         )
         addView(btnRow)

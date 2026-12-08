@@ -579,7 +579,7 @@ class PresetTriggerOverlayManager(
  * - Slides down cleanly off-screen on release
  */
 @SuppressLint("ViewConstructor")
-private class BottomMagneticDismissView(
+internal class BottomMagneticDismissView(
     context: Context,
     initialColors: OverlayThemeColors,
     private val circleSizePx: Int,
@@ -665,6 +665,7 @@ private class BottomMagneticDismissView(
         scaleYSpring.cancel()
 
         armed = false
+        circleView.setArmed(false)
         circleView.translationX = 0f
         circleView.translationY = 136f * density
         circleView.scaleX = 0.88f
@@ -693,6 +694,7 @@ private class BottomMagneticDismissView(
     fun setMagnetState(armed: Boolean, pullOffsetX: Float, pullOffsetY: Float) {
         if (this.armed != armed) {
             this.armed = armed
+            circleView.setArmed(armed)
             // Exact Video 1 f31-f33 & f52-f60 physics:
             // - On magnetic capture: circle shrinks cleanly behind the bubble (0.56f)
             // - On pull-out escape: circle pops elastically back up to full 1.0f with bounce
@@ -764,6 +766,7 @@ private class DismissCircleIconView(
 
     private val density = context.resources.displayMetrics.density
     private var colors: OverlayThemeColors = initialColors
+    private var armed: Boolean = false
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val crossPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -782,20 +785,27 @@ private class DismissCircleIconView(
         invalidate()
     }
 
+    fun setArmed(armed: Boolean) {
+        if (this.armed == armed) return
+        this.armed = armed
+        refreshPaints()
+        invalidate()
+    }
+
     private fun refreshPaints() {
-        // Pale refined dynamic tonal surface matching Android SystemUI DismissCircleView
-        bgPaint.color = if (colors.isDark) {
-            ColorUtils.setAlphaComponent(
-                ColorUtils.blendARGB(colors.surfaceContainerHighest, colors.primaryContainer, 0.16f),
-                244
-            )
+        if (armed) {
+            // Solid vivid Material 3 error red when dragged into the dismiss circle
+            bgPaint.color = colors.error
+            crossPaint.color = Color.WHITE
         } else {
-            ColorUtils.setAlphaComponent(
-                ColorUtils.blendARGB(Color.WHITE, colors.primaryContainer, 0.24f),
-                248
-            )
+            // Opaque pale dynamic tonal surface matching Android SystemUI notification DismissCircleView
+            bgPaint.color = if (colors.isDark) {
+                ColorUtils.blendARGB(colors.surfaceContainerHighest, colors.secondaryContainer, 0.34f)
+            } else {
+                ColorUtils.blendARGB(Color.WHITE, colors.primaryContainer, 0.28f)
+            }
+            crossPaint.color = ColorUtils.setAlphaComponent(colors.onSurface, 224)
         }
-        crossPaint.color = ColorUtils.setAlphaComponent(colors.onSurface, 224)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -1105,9 +1115,10 @@ private class PresetTriggerBubbleView(
                             performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                         }
                         animate()
+                            .alpha(if (nowArmed) 0.55f else 1f)
                             .scaleX(if (nowArmed) 0.92f else 0.96f)
                             .scaleY(if (nowArmed) 0.92f else 0.96f)
-                            .setDuration(100L)
+                            .setDuration(110L)
                             .start()
                     }
                 }
@@ -1126,7 +1137,7 @@ private class PresetTriggerBubbleView(
                         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                     } else {
                         isDismissArmed = false
-                        animate().scaleX(1f).scaleY(1f).setDuration(120L).start()
+                        animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(120L).start()
                     }
                     onDragEnded(currentLpX, currentLpY, shouldDestroy)
                 } else {

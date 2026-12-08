@@ -557,6 +557,7 @@ private:
     int recExT_ = 0;
     int recExR_ = 0;
     int recExB_ = 0;
+    int64_t recArmNs_ = 0;
     int64_t recFirstTouchNs_ = 0;
     int32_t recActiveFingers_ = 0;
     int32_t recStrokeSeq_ = 0;

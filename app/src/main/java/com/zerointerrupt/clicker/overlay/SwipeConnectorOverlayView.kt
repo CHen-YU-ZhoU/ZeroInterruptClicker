@@ -143,7 +143,7 @@ class SwipeConnectorOverlayView(context: Context) : View(context) {
         isLocked: Boolean,
         showMacros: Boolean = true,
         macroAlphaScale: Float = 1f,
-        anchorSizeScale: Float = 1f
+        anchorSizeScale: Float = this.anchorSizeScale
     ) {
         running = isRunning
         locked = isLocked

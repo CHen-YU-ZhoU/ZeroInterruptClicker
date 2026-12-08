@@ -98,12 +98,6 @@ fun LogsTab(
             badge = if (filteredLogs.isNotEmpty()) "${filteredLogs.size}" else null,
             enabled = filteredLogs.isNotEmpty(),
             onClick = { callbacks.onExportLogs(filteredLogs) }
-        ),
-        OverflowMenuAction(
-            label = "清空日志",
-            enabled = state.logEntries.isNotEmpty(),
-            isDestructive = true,
-            onClick = callbacks.onClearAllLogs
         )
     )
 
@@ -272,7 +266,7 @@ fun LogsTab(
                             isFirst = idx == 0,
                             isLast = idx == lastIdx,
                             onSelect = { selectedLogEntry = entry },
-                            onDelete = { callbacks.onDeleteLogEntry(entry.id) },
+                            onDelete = null,
                             listState = listState,
                             listIndex = idx,
                             itemHeight = 64.dp,
