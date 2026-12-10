@@ -52,6 +52,7 @@ import com.zerointerrupt.clicker.BuildConfig
 import com.zerointerrupt.clicker.QuickTileService
 import com.zerointerrupt.clicker.R
 import com.zerointerrupt.clicker.model.ClickGlobalSettings
+import com.zerointerrupt.clicker.overlay.HighRefreshRateHelper
 import com.zerointerrupt.clicker.ui.components.PopupOverlayContainer
 import com.zerointerrupt.clicker.ui.theme.ZeroInterruptTheme
 import kotlinx.coroutines.CoroutineScope
@@ -83,6 +84,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        HighRefreshRateHelper.applyToActivityWindow(this)
         handleOpenTabIntent(intent)
         reconcileLauncherIconMode()
 
@@ -229,6 +231,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         isResumedInForeground = true
+        HighRefreshRateHelper.applyToActivityWindow(this)
         viewModel.onActivityResume()
     }
 
@@ -239,6 +242,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        HighRefreshRateHelper.applyToActivityWindow(this)
         viewModel.onConfigurationChanged()
     }
 

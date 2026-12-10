@@ -81,12 +81,12 @@ fun AnimatedTabIcon(
         prevSelected = selected
     }
 
-    val progress = anim.value
     Canvas(
         modifier = modifier
             .size(sizeDp.dp)
             .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
     ) {
+        val progress = anim.value
         val u = size.minDimension / 24f
         when (tab) {
             MainTab.HOME -> drawAnimatedHomeIcon(u, selected, progress, tint)

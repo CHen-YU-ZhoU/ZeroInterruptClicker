@@ -11,6 +11,8 @@ import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -57,17 +59,25 @@ class PresetTriggerOverlayManager(
         val view: PresetTriggerBubbleView,
         val lp: WindowManager.LayoutParams,
         var springX: SpringAnimation? = null,
-        var springY: SpringAnimation? = null
+        var springY: SpringAnimation? = null,
+        var pendingX: Int = 0,
+        var pendingY: Int = 0,
+        var layoutCommitScheduled: Boolean = false
     ) {
-        fun cancelPositionSprings() {
+        var commitLayoutRunnable: Runnable? = null
+
+        fun cancelPositionSprings(handler: Handler) {
             springX?.cancel()
             springY?.cancel()
             springX = null
             springY = null
+            commitLayoutRunnable?.let { handler.removeCallbacks(it) }
+            layoutCommitScheduled = false
         }
     }
 
     private val density = context.resources.displayMetrics.density
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val entries = LinkedHashMap<String, Entry>()
     private var runningPresetId: String? = null
 
@@ -107,7 +117,10 @@ class PresetTriggerOverlayManager(
             initialColors = colors,
             isRunningInitial = (runningPresetId == preset.id),
             onTap = { onTapPreset(preset.id) },
-            onDragStarted = { showDismissTarget() },
+            onDragStarted = {
+                entries[preset.id]?.let { setEntryRefreshRateBoost(it, true) }
+                showDismissTarget()
+            },
             onDragMove = { rawX, rawY, prevArmed ->
                 handleDragMove(preset.id, rawX, rawY, prevArmed)
             },
@@ -115,6 +128,7 @@ class PresetTriggerOverlayManager(
                 if (shouldDestroy) {
                     destroyWithAnimation(preset.id)
                 } else {
+                    entries[preset.id]?.let { setEntryRefreshRateBoost(it, false) }
                     hideDismissTarget(animated = true, dismissed = false)
                     persistEntryPosition(preset.id, finalX, finalY)
                 }
@@ -134,18 +148,22 @@ class PresetTriggerOverlayManager(
             y = (metrics.heightPx * config.normY - estH * 0.5f)
                 .roundToInt()
                 .coerceIn(0, (metrics.heightPx - estH).coerceAtLeast(0))
+            HighRefreshRateHelper.applyOverlayAnimationBoost(context, this, boost = true)
         }
         view.syncWindowPosition(lp.x, lp.y)
 
         try {
             windowManager.addView(view, lp)
-            entries[preset.id] = Entry(
+            val entry = Entry(
                 presetId = preset.id,
                 presetName = preset.name,
                 config = config,
                 view = view,
-                lp = lp
+                lp = lp,
+                pendingX = lp.x,
+                pendingY = lp.y
             )
+            entries[preset.id] = entry
             view.scaleX = 0.72f
             view.scaleY = 0.72f
             view.alpha = 0f
@@ -155,6 +173,7 @@ class PresetTriggerOverlayManager(
                 .alpha(1f)
                 .setDuration(200L)
                 .setInterpolator(DecelerateInterpolator())
+                .withEndAction { setEntryRefreshRateBoost(entry, false) }
                 .start()
         } catch (_: Throwable) {
         }
@@ -162,7 +181,7 @@ class PresetTriggerOverlayManager(
 
     fun hide(presetId: String) {
         val entry = entries.remove(presetId) ?: return
-        entry.cancelPositionSprings()
+        entry.cancelPositionSprings(mainHandler)
         removeViewSafely(entry.view)
         if (entries.isEmpty()) {
             detachDismissLayerCompletely()
@@ -220,14 +239,55 @@ class PresetTriggerOverlayManager(
         val copy = entries.values.toList()
         entries.clear()
         copy.forEach {
-            it.cancelPositionSprings()
+            it.cancelPositionSprings(mainHandler)
             removeViewSafely(it.view)
         }
         runningPresetId = null
     }
 
+    private fun setEntryRefreshRateBoost(entry: Entry, boost: Boolean) {
+        if (!entry.view.isAttachedToWindow) return
+        if (HighRefreshRateHelper.applyOverlayAnimationBoost(context, entry.lp, boost)) {
+            try {
+                windowManager.updateViewLayout(entry.view, entry.lp)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun setDismissRefreshRateBoost(boost: Boolean) {
+        val view = dismissOverlayView ?: return
+        val lp = dismissOverlayLp ?: return
+        if (!view.isAttachedToWindow) return
+        if (HighRefreshRateHelper.applyOverlayAnimationBoost(context, lp, boost)) {
+            try {
+                windowManager.updateViewLayout(view, lp)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun scheduleCoalescedLayoutCommit(entry: Entry) {
+        if (entry.layoutCommitScheduled) return
+        entry.layoutCommitScheduled = true
+        val runnable = entry.commitLayoutRunnable ?: Runnable {
+            entry.layoutCommitScheduled = false
+            if (!entry.view.isAttachedToWindow) return@Runnable
+            if (entry.lp.x != entry.pendingX || entry.lp.y != entry.pendingY) {
+                entry.lp.x = entry.pendingX
+                entry.lp.y = entry.pendingY
+                entry.view.syncWindowPosition(entry.lp.x, entry.lp.y)
+                try {
+                    windowManager.updateViewLayout(entry.view, entry.lp)
+                } catch (_: Throwable) {
+                }
+            }
+        }.also { entry.commitLayoutRunnable = it }
+        mainHandler.post(runnable)
+    }
+
     private fun repositionEntry(entry: Entry) {
-        entry.cancelPositionSprings()
+        entry.cancelPositionSprings(mainHandler)
         val metrics = ShizukuController.getDisplayScreenMetrics(context)
         val w = if (entry.view.width > 0) entry.view.width else entry.view.estimatedWidthPx()
         val h = if (entry.view.height > 0) entry.view.height else entry.view.estimatedHeightPx()
@@ -237,6 +297,8 @@ class PresetTriggerOverlayManager(
         entry.lp.y = (metrics.heightPx * entry.config.normY - h * 0.5f)
             .roundToInt()
             .coerceIn(0, (metrics.heightPx - h).coerceAtLeast(0))
+        entry.pendingX = entry.lp.x
+        entry.pendingY = entry.lp.y
         entry.view.syncWindowPosition(entry.lp.x, entry.lp.y)
         try {
             windowManager.updateViewLayout(entry.view, entry.lp)
@@ -252,6 +314,7 @@ class PresetTriggerOverlayManager(
         damping: Float = 0.80f
     ) {
         if (entry.springX == null) {
+            entry.pendingX = entry.lp.x
             val holderX = FloatValueHolder(entry.lp.x.toFloat())
             entry.springX = SpringAnimation(holderX).apply {
                 spring = SpringForce(targetX.toFloat()).apply {
@@ -260,18 +323,15 @@ class PresetTriggerOverlayManager(
                 }
                 addUpdateListener { _, value, _ ->
                     val nx = value.roundToInt()
-                    if (entry.lp.x != nx) {
-                        entry.lp.x = nx
-                        entry.view.syncWindowPosition(entry.lp.x, entry.lp.y)
-                        try {
-                            windowManager.updateViewLayout(entry.view, entry.lp)
-                        } catch (_: Throwable) {
-                        }
+                    if (entry.pendingX != nx) {
+                        entry.pendingX = nx
+                        scheduleCoalescedLayoutCommit(entry)
                     }
                 }
             }
         }
         if (entry.springY == null) {
+            entry.pendingY = entry.lp.y
             val holderY = FloatValueHolder(entry.lp.y.toFloat())
             entry.springY = SpringAnimation(holderY).apply {
                 spring = SpringForce(targetY.toFloat()).apply {
@@ -280,13 +340,9 @@ class PresetTriggerOverlayManager(
                 }
                 addUpdateListener { _, value, _ ->
                     val ny = value.roundToInt()
-                    if (entry.lp.y != ny) {
-                        entry.lp.y = ny
-                        entry.view.syncWindowPosition(entry.lp.x, entry.lp.y)
-                        try {
-                            windowManager.updateViewLayout(entry.view, entry.lp)
-                        } catch (_: Throwable) {
-                        }
+                    if (entry.pendingY != ny) {
+                        entry.pendingY = ny
+                        scheduleCoalescedLayoutCommit(entry)
                     }
                 }
             }
@@ -373,9 +429,11 @@ class PresetTriggerOverlayManager(
                         (clampedY - entry.lp.y).toDouble()
                     ).toFloat()
                     if (gap < 8f * density) {
-                        entry.cancelPositionSprings()
+                        entry.cancelPositionSprings(mainHandler)
                         entry.lp.x = clampedX
                         entry.lp.y = clampedY
+                        entry.pendingX = clampedX
+                        entry.pendingY = clampedY
                         entry.view.syncWindowPosition(entry.lp.x, entry.lp.y)
                         try {
                             windowManager.updateViewLayout(entry.view, entry.lp)
@@ -393,6 +451,8 @@ class PresetTriggerOverlayManager(
                 } else {
                     entry.lp.x = clampedX
                     entry.lp.y = clampedY
+                    entry.pendingX = clampedX
+                    entry.pendingY = clampedY
                     entry.view.syncWindowPosition(entry.lp.x, entry.lp.y)
                     try {
                         windowManager.updateViewLayout(entry.view, entry.lp)
@@ -407,7 +467,7 @@ class PresetTriggerOverlayManager(
 
     private fun persistEntryPosition(presetId: String, lpX: Int, lpY: Int) {
         val entry = entries[presetId] ?: return
-        entry.cancelPositionSprings()
+        entry.cancelPositionSprings(mainHandler)
         val metrics = ShizukuController.getDisplayScreenMetrics(context)
         val w = if (entry.view.width > 0) entry.view.width else entry.view.estimatedWidthPx()
         val h = if (entry.view.height > 0) entry.view.height else entry.view.estimatedHeightPx()
@@ -423,7 +483,7 @@ class PresetTriggerOverlayManager(
 
     private fun destroyWithAnimation(presetId: String) {
         val entry = entries.remove(presetId) ?: return
-        entry.cancelPositionSprings()
+        entry.cancelPositionSprings(mainHandler)
         val noEntriesLeft = entries.isEmpty()
         // Matches Video 1 f279-f281: bubble collapses quickly downward into the shrunk circle,
         // briefly revealing the small "×" circle as it slides down off-screen.
@@ -489,6 +549,7 @@ class PresetTriggerOverlayManager(
         if (dismissOverlayView == null) {
             ensureDismissLayerAttachedBeneath()
         }
+        setDismissRefreshRateBoost(true)
         dismissOverlayView?.let { view ->
             view.visibility = View.VISIBLE
             view.animateIn()
@@ -506,6 +567,7 @@ class PresetTriggerOverlayManager(
             if (detachAfter) {
                 detachDismissLayerCompletely()
             } else {
+                setDismissRefreshRateBoost(false)
                 view.visibility = View.GONE
             }
             return
@@ -514,6 +576,7 @@ class PresetTriggerOverlayManager(
             if (detachAfter && entries.isEmpty()) {
                 detachDismissLayerCompletely()
             } else if (dismissOverlayView === view) {
+                setDismissRefreshRateBoost(false)
                 view.visibility = View.GONE
             }
         }
@@ -601,6 +664,7 @@ internal class BottomMagneticDismissView(
         clipChildren = false
         clipToPadding = false
         alpha = 0f
+        HighRefreshRateHelper.applyHighFrameRateCategory(this)
 
         background = buildScrimDrawable(initialColors.isDark)
 
@@ -609,6 +673,7 @@ internal class BottomMagneticDismissView(
             translationY = 136f * density
             scaleX = 1f
             scaleY = 1f
+            HighRefreshRateHelper.applyHighFrameRateCategory(this)
         }
         val lp = LayoutParams(circleSizePx, circleSizePx, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
             bottomMargin = bottomMarginPx
@@ -941,6 +1006,7 @@ private class PresetTriggerBubbleView(
         clipChildren = false
         clipToPadding = false
         elevation = 6f * density
+        HighRefreshRateHelper.applyHighFrameRateCategory(this)
 
         contentRow = LinearLayout(initialColors.themedContext).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -949,7 +1015,9 @@ private class PresetTriggerBubbleView(
             clipToPadding = false
         }
 
-        statusDot = StatusLedDotView(initialColors.themedContext, initialColors, isRunningInitial)
+        statusDot = StatusLedDotView(initialColors.themedContext, initialColors, isRunningInitial).also {
+            HighRefreshRateHelper.applyHighFrameRateCategory(it)
+        }
         labelTv = TextView(initialColors.themedContext).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END

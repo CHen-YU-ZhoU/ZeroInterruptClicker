@@ -43,6 +43,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -486,7 +487,7 @@ private fun PredictiveOriginOverlayItem(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = scrimAlpha))
+                .drawBehind { drawRect(Color.Black.copy(alpha = scrimAlpha)) }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,

@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.provider.Settings
 import android.util.Log
-import androidx.core.content.ContextCompat
 import com.zerointerrupt.clicker.model.ClickConfigStore
 import com.zerointerrupt.clicker.overlay.OverlayService
 import com.zerointerrupt.clicker.overlay.OverlayStateHub
@@ -59,18 +58,13 @@ class AutomationReceiver : BroadcastReceiver() {
         ShizukuController.initialize(ctx)
         when (cmd) {
             "START" -> {
-                if (OverlayStateHub.overlayVisible.value) {
-                    ctx.startService(
-                        Intent(ctx, OverlayService::class.java).apply {
-                            action = OverlayService.ACTION_RPC_START
-                        }
-                    )
-                } else if (Settings.canDrawOverlays(ctx)) {
-                    ContextCompat.startForegroundService(
+                if (OverlayStateHub.overlayVisible.value || Settings.canDrawOverlays(ctx)) {
+                    OverlayService.startOrCommand(
                         ctx,
                         Intent(ctx, OverlayService::class.java).apply {
                             action = OverlayService.ACTION_RPC_START
-                        }
+                        },
+                        allowBackgroundStart = true
                     )
                 } else {
                     val preset = ClickConfigStore.getActivePreset(ctx)
@@ -81,11 +75,13 @@ class AutomationReceiver : BroadcastReceiver() {
                 }
             }
             "STOP" -> {
-                if (OverlayStateHub.overlayVisible.value) {
-                    ctx.startService(
+                if (OverlayStateHub.overlayVisible.value || OverlayService.isServiceRunning) {
+                    OverlayService.startOrCommand(
+                        ctx,
                         Intent(ctx, OverlayService::class.java).apply {
                             action = OverlayService.ACTION_RPC_STOP
-                        }
+                        },
+                        allowBackgroundStart = false
                     )
                 }
                 ShizukuController.stopClicking()
@@ -102,11 +98,13 @@ class AutomationReceiver : BroadcastReceiver() {
                 ClickConfigStore.setActivePresetId(ctx, match.id)
                 OverlayStateHub.bumpConfigVersion()
                 if (OverlayStateHub.overlayVisible.value) {
-                    ctx.startService(
+                    OverlayService.startOrCommand(
+                        ctx,
                         Intent(ctx, OverlayService::class.java).apply {
                             action = OverlayService.ACTION_RPC_SWITCH_PRESET
                             putExtra(OverlayService.EXTRA_PRESET_ID, match.id)
-                        }
+                        },
+                        allowBackgroundStart = false
                     )
                 }
             }

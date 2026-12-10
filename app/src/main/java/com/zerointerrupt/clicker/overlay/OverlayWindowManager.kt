@@ -270,6 +270,30 @@ internal class OverlayWindowManager(
         scheduleAutoCollapse(IDLE_COLLAPSE_DELAY_MS)
     }
 
+    private fun setBarRefreshRateBoost(boost: Boolean) {
+        val bar = controlBarView ?: return
+        val lp = controlBarLp ?: return
+        if (!bar.isAttachedToWindow) return
+        if (HighRefreshRateHelper.applyOverlayAnimationBoost(context, lp, boost)) {
+            try {
+                windowManager.updateViewLayout(bar, lp)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun setDismissRefreshRateBoost(boost: Boolean) {
+        val view = bottomDismissView ?: return
+        val lp = bottomDismissLp ?: return
+        if (!view.isAttachedToWindow) return
+        if (HighRefreshRateHelper.applyOverlayAnimationBoost(context, lp, boost)) {
+            try {
+                windowManager.updateViewLayout(view, lp)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     fun onDragStart() {
         cancelAutoCollapse()
         val metrics = ShizukuController.getDisplayScreenMetrics(context)
@@ -301,12 +325,15 @@ internal class OverlayWindowManager(
                 lp.height = expandedH
                 lp.x = (lp.x - dockHostX + dockEdgeX)
                     .coerceIn(0, (metrics.widthPx - expandedW).coerceAtLeast(0))
+                HighRefreshRateHelper.applyOverlayAnimationBoost(context, lp, boost = true)
                 bar.syncWindowPosition(lp.x, lp.y)
                 try {
                     windowManager.updateViewLayout(bar, lp)
                 } catch (_: Throwable) {
                 }
             }
+        } else {
+            setBarRefreshRateBoost(true)
         }
     }
 
@@ -383,10 +410,12 @@ internal class OverlayWindowManager(
         if (isBarCollapsed) {
             val targetX = if (dockRight) (screenW - w).coerceAtLeast(0) else 0
             animateControlBarPosX(targetX) {
+                setBarRefreshRateBoost(false)
                 ClickConfigStore.saveControlBarCollapseState(context, true, dockRight)
                 host.onControlBarLayoutChanged()
             }
         } else {
+            setBarRefreshRateBoost(false)
             bar.syncWindowPosition(lp.x, lp.y)
             ClickConfigStore.saveControlBarPosition(context, lp.x, lp.y)
             ClickConfigStore.saveControlBarCollapseState(context, false, dockRight)
@@ -399,6 +428,7 @@ internal class OverlayWindowManager(
         if (bottomDismissView != null) return false
         val bottomMarginPx = (56f * density).roundToInt()
         val circleSizePx = (78f * density).roundToInt()
+        val overlayHeightPx = (224f * density).roundToInt()
         val view = BottomMagneticDismissView(
             context = context,
             initialColors = host.themeColors,
@@ -407,17 +437,14 @@ internal class OverlayWindowManager(
         ).apply {
             visibility = View.GONE
         }
-        val lp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            PixelFormat.TRANSLUCENT
+        val lp = createBaseOverlayParams(
+            width = WindowManager.LayoutParams.MATCH_PARENT,
+            height = overlayHeightPx,
+            touchable = false
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            x = 0
+            y = 0
         }
         return try {
             windowManager.addView(view, lp)
@@ -446,6 +473,7 @@ internal class OverlayWindowManager(
             bottomDismissView?.updateColors(host.themeColors)
         }
 
+        setDismissRefreshRateBoost(true)
         bottomDismissView?.let { view ->
             view.visibility = View.VISIBLE
             view.animateIn()
@@ -465,6 +493,7 @@ internal class OverlayWindowManager(
                 bottomDismissView = null
                 bottomDismissLp = null
             } else {
+                setDismissRefreshRateBoost(false)
                 view.visibility = View.GONE
             }
             return
@@ -477,6 +506,7 @@ internal class OverlayWindowManager(
                     bottomDismissLp = null
                 }
             } else {
+                setDismissRefreshRateBoost(false)
                 view.visibility = View.GONE
             }
         }
@@ -573,6 +603,7 @@ internal class OverlayWindowManager(
         val morphLp = createBaseOverlayParams(hostW, expandedH, touchable = true).apply {
             x = startHostX
             y = morphExpandedTopY
+            HighRefreshRateHelper.applyOverlayAnimationBoost(context, this, boost = true)
         }
         swapToNewControlBarWindow(morphBar, morphLp) {
             if (controlBarView === morphBar && morphTargetProgress <= 0f && barMorphAnimator == null) {
@@ -645,6 +676,7 @@ internal class OverlayWindowManager(
         val morphLp = createBaseOverlayParams(hostW, expandedH, touchable = true).apply {
             x = if (dockRight) (metrics.widthPx - hostW).coerceAtLeast(0) else 0
             y = morphExpandedTopY
+            HighRefreshRateHelper.applyOverlayAnimationBoost(context, this, boost = true)
         }
         swapToNewControlBarWindow(morphBar, morphLp) {
             if (controlBarView === morphBar && morphTargetProgress >= 1f && barMorphAnimator == null) {
@@ -1114,6 +1146,7 @@ internal class OverlayWindowManager(
             return
         }
         val snapDist = kotlin.math.abs(targetX - lp.x)
+        setBarRefreshRateBoost(true)
         val anim = ValueAnimator.ofInt(lp.x, targetX).apply {
             duration = (140f + snapDist * 0.16f).toLong().coerceIn(150L, 240L)
             interpolator = morphInterpolator
@@ -1138,6 +1171,7 @@ internal class OverlayWindowManager(
                     }
                     if (!canceled && controlBarView === bar && bar.isAttachedToWindow) {
                         lp.x = targetX
+                        HighRefreshRateHelper.applyOverlayAnimationBoost(context, lp, boost = false)
                         bar.syncWindowPosition(lp.x, lp.y)
                         try {
                             windowManager.updateViewLayout(bar, lp)
@@ -1301,12 +1335,18 @@ internal class OverlayWindowManager(
 
     private fun animateBarToolsUnfold(bar: ControlBarView) {
         barToolsScaleSpringY?.cancel()
+        setBarRefreshRateBoost(true)
         bar.pivotY = 0f
         bar.scaleY = 0.94f
         barToolsScaleSpringY = SpringAnimation(bar, DynamicAnimation.SCALE_Y, 1f).apply {
             spring.dampingRatio = SpringForce.DAMPING_RATIO_NO_BOUNCY
             spring.stiffness = 380f
-            addEndListener { _, _, _, _ -> barToolsScaleSpringY = null }
+            addEndListener { _, _, _, _ ->
+                barToolsScaleSpringY = null
+                if (barMorphAnimator == null && barPosAnimator == null) {
+                    setBarRefreshRateBoost(false)
+                }
+            }
             start()
         }
     }

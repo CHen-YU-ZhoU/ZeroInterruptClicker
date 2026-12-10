@@ -146,7 +146,7 @@ internal class AnchorManager(
     }
 
     fun syncSwipeConnectorLayer() {
-        val hideMacros = shouldHideCurrentMacroOverlay()
+        val hideMacros = !host.normalOverlayAttached || shouldHideCurrentMacroOverlay()
         val displayEntries = if (hideMacros) emptyList() else buildExpandedDisplayEntries()
         val hasSwipes = displayEntries.any { it.target.actionType == ActionType.SWIPE }
         val hasExpandedChildren = displayEntries.any { it.isExpandedChild }
@@ -160,7 +160,9 @@ internal class AnchorManager(
         val windowAlpha = computeSwipeLayerWindowAlpha()
         var view = swipeConnectorView
         if (view == null) {
-            view = SwipeConnectorOverlayView(context)
+            view = SwipeConnectorOverlayView(context).also {
+                HighRefreshRateHelper.applyHighFrameRateCategory(it)
+            }
             val lp = windowHelper.createBaseOverlayParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
@@ -189,6 +191,13 @@ internal class AnchorManager(
         )
     }
 
+    fun detachAllForNormalOverlayDismiss() {
+        removeAllAnchorWindows()
+        targets.clear()
+        selectedTargetId = -1
+        syncSwipeConnectorLayer()
+    }
+
     fun removeSwipeConnectorLayer() {
         val v = swipeConnectorView ?: return
         try {
@@ -200,7 +209,7 @@ internal class AnchorManager(
     }
 
     fun attachAllAnchors() {
-        if (isLocked || shouldHideCurrentMacroOverlay()) return
+        if (!host.normalOverlayAttached || isLocked || shouldHideCurrentMacroOverlay()) return
         for (t in targets) {
             attachSingleAnchor(t)
         }
@@ -208,7 +217,7 @@ internal class AnchorManager(
     }
 
     fun attachSingleAnchor(target: ClickTarget) {
-        if (isLocked || shouldHideCurrentMacroOverlay() || target.actionType == ActionType.SUB_PRESET) {
+        if (!host.normalOverlayAttached || isLocked || shouldHideCurrentMacroOverlay() || target.actionType == ActionType.SUB_PRESET) {
             anchorViews.remove(target.id)?.let { windowHelper.removeViewSafely(it) }
             anchorLps.remove(target.id)
             endAnchorViews.remove(target.id)?.let { windowHelper.removeViewSafely(it) }
@@ -396,6 +405,13 @@ internal class AnchorManager(
     fun applyLockMode(locked: Boolean) {
         if (isLocked == locked) return
         isLocked = locked
+        if (!host.normalOverlayAttached) {
+            windowHelper.dismissTunePanel()
+            removeAllAnchorWindows()
+            syncSwipeConnectorLayer()
+            host.onLockModeChanged(locked)
+            return
+        }
         if (locked) {
             windowHelper.dismissTunePanel()
             removeAllAnchorWindows()
@@ -452,6 +468,10 @@ internal class AnchorManager(
     }
 
     fun remapAndUpdateAnchors(screenWidthPx: Int, screenHeightPx: Int) {
+        if (!host.normalOverlayAttached) {
+            syncSwipeConnectorLayer()
+            return
+        }
         for (t in targets) {
             t.remapToScreen(screenWidthPx, screenHeightPx)
             val view = anchorViews[t.id]
@@ -475,7 +495,7 @@ internal class AnchorManager(
             entries = buildExpandedDisplayEntries(),
             isRunning = host.isClicking,
             isLocked = isLocked,
-            showMacros = !shouldHideCurrentMacroOverlay(),
+            showMacros = host.normalOverlayAttached && !shouldHideCurrentMacroOverlay(),
             macroAlphaScale = computeMacroAlphaScale(),
             anchorSizeScale = anchorSizeScale
         )

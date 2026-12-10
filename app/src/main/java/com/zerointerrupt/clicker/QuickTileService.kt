@@ -8,7 +8,6 @@ import android.os.Build
 import android.provider.Settings
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
-import androidx.core.content.ContextCompat
 import com.zerointerrupt.clicker.overlay.OverlayService
 import com.zerointerrupt.clicker.overlay.OverlayStateHub
 
@@ -43,11 +42,11 @@ class QuickTileService : TileService() {
                 OverlayService.ACTION_START_OVERLAY
             }
         }
-        if (currentlyVisible) {
-            startService(serviceIntent)
-        } else {
-            ContextCompat.startForegroundService(this, serviceIntent)
-        }
+        OverlayService.startOrCommand(
+            this,
+            serviceIntent,
+            allowBackgroundStart = !currentlyVisible
+        )
         refreshTileState(overrideVisible = !currentlyVisible)
     }
 

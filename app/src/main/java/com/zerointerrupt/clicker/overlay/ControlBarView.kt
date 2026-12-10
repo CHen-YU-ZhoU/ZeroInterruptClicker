@@ -207,6 +207,7 @@ class ControlBarView(
             LayoutParams(collapsedWidthPx, collapsedHeightPx, Gravity.TOP or Gravity.START)
         )
 
+        HighRefreshRateHelper.applyHighFrameRateCategory(this)
         applyThemeColors(initialColors)
     }
 
@@ -434,6 +435,8 @@ class ControlBarView(
             updateCollapsedPillForeground()
         }
         updateCollapsedPillPlacement(dockRight, pillTopMarginPx)
+        expandedContainer.setLayerType(LAYER_TYPE_HARDWARE, null)
+        collapsedPillView.setLayerType(LAYER_TYPE_HARDWARE, null)
         expandedContainer.visibility = View.VISIBLE
         collapsedPillView.visibility = View.VISIBLE
         applyMorphProgress(if (initiallyCollapsed) 0f else 1f, dockRight, pillTopMarginPx)
@@ -484,6 +487,12 @@ class ControlBarView(
             updateCollapsedPillForeground()
         }
         updateCollapsedPillPlacement(dockRight, topMarginPx = 0)
+        if (expandedContainer.layerType != LAYER_TYPE_NONE) {
+            expandedContainer.setLayerType(LAYER_TYPE_NONE, null)
+        }
+        if (collapsedPillView.layerType != LAYER_TYPE_NONE) {
+            collapsedPillView.setLayerType(LAYER_TYPE_NONE, null)
+        }
         expandedContainer.visibility = if (collapsed) View.GONE else View.VISIBLE
         expandedContainer.translationX = 0f
         expandedContainer.alpha = 1f

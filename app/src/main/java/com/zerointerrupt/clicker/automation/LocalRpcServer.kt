@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.provider.Settings
 import android.util.Log
-import androidx.core.content.ContextCompat
 import com.zerointerrupt.clicker.model.ClickConfigStore
 import com.zerointerrupt.clicker.overlay.OverlayService
 import com.zerointerrupt.clicker.overlay.OverlayStateHub
@@ -266,19 +265,13 @@ object LocalRpcServer {
                 if (!sent) resp.put("error", "shizuku_not_connected")
             }
             "start" -> {
-                if (OverlayStateHub.overlayVisible.value) {
-                    context.startService(
-                        Intent(context, OverlayService::class.java).apply {
-                            action = OverlayService.ACTION_RPC_START
-                        }
-                    )
-                    resp.put("ok", true)
-                } else if (Settings.canDrawOverlays(context)) {
-                    ContextCompat.startForegroundService(
+                if (OverlayStateHub.overlayVisible.value || Settings.canDrawOverlays(context)) {
+                    OverlayService.startOrCommand(
                         context,
                         Intent(context, OverlayService::class.java).apply {
                             action = OverlayService.ACTION_RPC_START
-                        }
+                        },
+                        allowBackgroundStart = true
                     )
                     resp.put("ok", true)
                 } else {
@@ -291,11 +284,13 @@ object LocalRpcServer {
                 }
             }
             "stop" -> {
-                if (OverlayStateHub.overlayVisible.value) {
-                    context.startService(
+                if (OverlayStateHub.overlayVisible.value || OverlayService.isServiceRunning) {
+                    OverlayService.startOrCommand(
+                        context,
                         Intent(context, OverlayService::class.java).apply {
                             action = OverlayService.ACTION_RPC_STOP
-                        }
+                        },
+                        allowBackgroundStart = false
                     )
                 }
                 ShizukuController.stopClicking()
@@ -316,11 +311,13 @@ object LocalRpcServer {
                     ClickConfigStore.setActivePresetId(context, match.id)
                     OverlayStateHub.bumpConfigVersion()
                     if (OverlayStateHub.overlayVisible.value) {
-                        context.startService(
+                        OverlayService.startOrCommand(
+                            context,
                             Intent(context, OverlayService::class.java).apply {
                                 action = OverlayService.ACTION_RPC_SWITCH_PRESET
                                 putExtra(OverlayService.EXTRA_PRESET_ID, match.id)
-                            }
+                            },
+                            allowBackgroundStart = false
                         )
                     }
                     resp.put("ok", true).put("activePresetId", match.id).put("name", match.name)

@@ -41,6 +41,7 @@ internal class MacroPlaybackController(
         val isOverlayFrozen: Boolean
         val isBarCollapsed: Boolean
         val isMacroRecordingActive: Boolean
+        val isScreenInteractive: Boolean
         val quickTriggerManager: PresetTriggerOverlayManager?
 
         fun buildExpandedDisplayEntries(): List<ClickConfigStore.DisplayTargetEntry>
@@ -64,7 +65,14 @@ internal class MacroPlaybackController(
 
     private var runSessionSeq: Long = 0L
     private var pendingAutoLockStartRunnable: Runnable? = null
+    private var pendingQuickTriggerPresetId: String? = null
     private val clickEngineMutex = Mutex()
+
+    private fun cancelPendingAutoLockStart() {
+        pendingAutoLockStartRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingAutoLockStartRunnable = null
+        pendingQuickTriggerPresetId = null
+    }
 
     fun hasRunnablePayload(): Boolean {
         return if (host.activeIsRawMacro) {
@@ -76,9 +84,9 @@ internal class MacroPlaybackController(
 
     fun togglePlayStop() {
         if (pendingAutoLockStartRunnable != null) {
-            pendingAutoLockStartRunnable?.let { mainHandler.removeCallbacks(it) }
-            pendingAutoLockStartRunnable = null
-            if (!isClicking) {
+            val wasQuickTriggerPending = pendingQuickTriggerPresetId != null
+            cancelPendingAutoLockStart()
+            if (!isClicking && !wasQuickTriggerPending) {
                 host.refreshControlBarState()
                 host.scheduleAutoCollapse(OverlayWindowManager.IDLE_COLLAPSE_DELAY_MS)
                 return
@@ -86,6 +94,9 @@ internal class MacroPlaybackController(
         }
         if (isClicking) {
             stopClicking()
+            return
+        }
+        if (!host.isScreenInteractive) {
             return
         }
         clickingStartedByTargetHold = false
@@ -105,16 +116,18 @@ internal class MacroPlaybackController(
             return
         }
 
-        if (!host.isLocked) {
-            host.applyLockMode(true)
+        if (host.normalOverlayAttached && !host.isLocked) {
             val startTask = Runnable {
                 pendingAutoLockStartRunnable = null
-                if (!isClicking) {
+                pendingQuickTriggerPresetId = null
+                if (!isClicking && host.isScreenInteractive) {
                     startClicking()
                 }
             }
             pendingAutoLockStartRunnable = startTask
-            mainHandler.postDelayed(startTask, 40L)
+            pendingQuickTriggerPresetId = null
+            host.applyLockMode(true)
+            mainHandler.postDelayed(startTask, AUTO_LOCK_START_DELAY_MS)
         } else {
             startClicking()
         }
@@ -178,8 +191,7 @@ internal class MacroPlaybackController(
     }
 
     fun stopClicking() {
-        pendingAutoLockStartRunnable?.let { mainHandler.removeCallbacks(it) }
-        pendingAutoLockStartRunnable = null
+        cancelPendingAutoLockStart()
         clickingStartedByTargetHold = false
         runningQuickTriggerPresetId = null
         host.quickTriggerManager?.setRunningPreset(null)
@@ -201,6 +213,17 @@ internal class MacroPlaybackController(
         if (!host.isBarCollapsed) {
             host.scheduleAutoCollapse(OverlayWindowManager.IDLE_COLLAPSE_DELAY_MS)
         }
+    }
+
+    /**
+     * Stops any active or pending playback immediately when the screen turns off / enters doze.
+     * Returns true if a running or pending playback session was stopped.
+     */
+    fun onScreenOff(): Boolean {
+        val hadActiveOrPending = isClicking || pendingAutoLockStartRunnable != null
+        if (!hadActiveOrPending) return false
+        stopClicking()
+        return true
     }
 
     fun continueClickingAfterPresetSwitch(
@@ -232,10 +255,14 @@ internal class MacroPlaybackController(
                 Toast.LENGTH_SHORT
             ).show()
         }
+        if (host.normalOverlayAttached && !host.isLocked) {
+            host.applyLockMode(true)
+        }
         startClicking()
     }
 
     fun pushTargetsToServiceAsync() {
+        if (runningQuickTriggerPresetId != null) return
         val snapshot = host.targets.map { it.copy() }
         val modeSnapshot = host.activeExecutionMode
         val loopSnapshot = host.activePresetLoopCount
@@ -252,13 +279,31 @@ internal class MacroPlaybackController(
 
     fun pushDisplayGeometryAndTargetsAsync() {
         val clickingSnapshot = isClicking
+        val quickPresetIdSnapshot = runningQuickTriggerPresetId
+        val isRawActiveSnapshot = host.activeIsRawMacro
         val targetsSnapshot = host.targets.map { it.copy() }
         val modeSnapshot = host.activeExecutionMode
         val loopSnapshot = host.activePresetLoopCount
         val speedSnapshot = host.activePlaybackSpeed
         serviceScope.launch(Dispatchers.IO) {
             ShizukuController.updateDisplayMetrics()
-            if (clickingSnapshot) {
+            if (!clickingSnapshot) return@launch
+            if (quickPresetIdSnapshot != null) {
+                val quickPreset = ClickConfigStore.loadPresets(context)
+                    .firstOrNull { it.id == quickPresetIdSnapshot }
+                if (quickPreset != null && !quickPreset.isRawMacro) {
+                    val metrics = ShizukuController.getDisplayScreenMetrics(context)
+                    val remapped = quickPreset.targets.map { t ->
+                        t.copy().apply { remapToScreen(metrics.widthPx, metrics.heightPx) }
+                    }
+                    ShizukuController.updateTargets(
+                        targets = remapped,
+                        executionMode = quickPreset.executionMode,
+                        presetLoopCount = quickPreset.presetLoopCount,
+                        playbackSpeed = quickPreset.playbackSpeed
+                    )
+                }
+            } else if (!isRawActiveSnapshot) {
                 ShizukuController.updateTargets(
                     targets = targetsSnapshot,
                     executionMode = modeSnapshot,
@@ -270,8 +315,17 @@ internal class MacroPlaybackController(
     }
 
     fun handleQuickTriggerTap(presetId: String) {
+        if (pendingAutoLockStartRunnable != null && pendingQuickTriggerPresetId == presetId) {
+            cancelPendingAutoLockStart()
+            host.quickTriggerManager?.setRunningPreset(null)
+            host.refreshControlBarState()
+            return
+        }
         if (isClicking && runningQuickTriggerPresetId == presetId) {
             stopClicking()
+            return
+        }
+        if (!host.isScreenInteractive) {
             return
         }
         val preset = ClickConfigStore.loadPresets(context).firstOrNull { it.id == presetId }
@@ -280,7 +334,6 @@ internal class MacroPlaybackController(
             handleQuickTriggerDestroyed(presetId)
             return
         }
-        val metrics = ShizukuController.getDisplayScreenMetrics(context)
         val hasPayload = if (preset.isRawMacro) {
             preset.rawMacroJson.isNotBlank()
         } else {
@@ -295,13 +348,41 @@ internal class MacroPlaybackController(
             Toast.makeText(context, "底层触控服务尚未连接，请先完成初始化", Toast.LENGTH_SHORT).show()
             return
         }
+        cancelPendingAutoLockStart()
         if (isClicking) {
             stopClicking()
         }
-        startQuickTriggerPreset(preset, metrics.widthPx, metrics.heightPx)
+        if (host.normalOverlayAttached && !host.isLocked) {
+            // Must lock normal overlay anchors before injecting touches; otherwise unlocked
+            // touchable AnchorPointView windows intercept high-frequency clicks and spam
+            // WindowManager with tune-panel add/remove calls until the UI thread freezes.
+            val startTask = Runnable {
+                pendingAutoLockStartRunnable = null
+                pendingQuickTriggerPresetId = null
+                if (!isClicking &&
+                    host.isScreenInteractive &&
+                    host.quickTriggerManager?.activePresetIds()?.contains(preset.id) == true
+                ) {
+                    val freshMetrics = ShizukuController.getDisplayScreenMetrics(context)
+                    val freshPreset = ClickConfigStore.loadPresets(context)
+                        .firstOrNull { it.id == preset.id } ?: preset
+                    startQuickTriggerPreset(freshPreset, freshMetrics.widthPx, freshMetrics.heightPx)
+                }
+            }
+            pendingAutoLockStartRunnable = startTask
+            pendingQuickTriggerPresetId = preset.id
+            host.applyLockMode(true)
+            mainHandler.postDelayed(startTask, AUTO_LOCK_START_DELAY_MS)
+        } else {
+            val metrics = ShizukuController.getDisplayScreenMetrics(context)
+            startQuickTriggerPreset(preset, metrics.widthPx, metrics.heightPx)
+        }
     }
 
     fun handleQuickTriggerDestroyed(presetId: String) {
+        if (pendingQuickTriggerPresetId == presetId) {
+            cancelPendingAutoLockStart()
+        }
         if (runningQuickTriggerPresetId == presetId) {
             stopClicking()
         }
@@ -312,16 +393,20 @@ internal class MacroPlaybackController(
     }
 
     fun clearQuickTriggerRunningState() {
+        cancelPendingAutoLockStart()
         runningQuickTriggerPresetId = null
     }
 
     fun onEmergencyUngrab() {
+        cancelPendingAutoLockStart()
         isClicking = false
         runningQuickTriggerPresetId = null
         host.quickTriggerManager?.setRunningPreset(null)
         clickingStartedByTargetHold = false
         OverlayStateHub.setClickingRunning(context, false)
-        host.applyLockMode(false)
+        if (host.normalOverlayAttached) {
+            host.applyLockMode(false)
+        }
         host.refreshAnchorVisuals()
         host.refreshControlBarState()
         Toast.makeText(
@@ -357,6 +442,7 @@ internal class MacroPlaybackController(
                 val isHold = eventType == TouchMuxUserService.TARGET_EVENT_NATIVE_HOLD_STARTED
                 val allowed = if (isHold) settings.targetLongPressTriggerEnabled else settings.targetTapTriggerEnabled
                 if (!allowed ||
+                    !host.isScreenInteractive ||
                     !host.normalOverlayAttached ||
                     !host.isLocked ||
                     host.isOverlayFrozen ||
@@ -366,8 +452,7 @@ internal class MacroPlaybackController(
                     stopClicking()
                     return
                 }
-                pendingAutoLockStartRunnable?.let { mainHandler.removeCallbacks(it) }
-                pendingAutoLockStartRunnable = null
+                cancelPendingAutoLockStart()
                 host.cancelAutoCollapse()
                 runSessionSeq++
                 clickingStartedByTargetHold = isHold
@@ -381,8 +466,7 @@ internal class MacroPlaybackController(
             }
             TouchMuxUserService.TARGET_EVENT_NATIVE_HOLD_STOPPED,
             TouchMuxUserService.TARGET_EVENT_NATIVE_TAP_STOPPED -> {
-                pendingAutoLockStartRunnable?.let { mainHandler.removeCallbacks(it) }
-                pendingAutoLockStartRunnable = null
+                cancelPendingAutoLockStart()
                 clickingStartedByTargetHold = false
                 runSessionSeq++
                 if (isClicking) {
@@ -398,6 +482,7 @@ internal class MacroPlaybackController(
             }
             TouchMuxUserService.TARGET_EVENT_TAP -> {
                 if (!settings.targetTapTriggerEnabled ||
+                    !host.isScreenInteractive ||
                     !host.normalOverlayAttached ||
                     !host.isLocked ||
                     host.activeIsRawMacro ||
@@ -410,6 +495,7 @@ internal class MacroPlaybackController(
             }
             TouchMuxUserService.TARGET_EVENT_HOLD_START -> {
                 if (!settings.targetLongPressTriggerEnabled ||
+                    !host.isScreenInteractive ||
                     !host.normalOverlayAttached ||
                     !host.isLocked ||
                     host.activeIsRawMacro ||
@@ -485,9 +571,12 @@ internal class MacroPlaybackController(
         val modeSnapshot = host.activeExecutionMode
         val loopSnapshot = host.activePresetLoopCount
         val hasEnabledPayload = targetsSnapshot.any { it.enabled }
+        val skipTargetPreload = isClicking ||
+            pendingAutoLockStartRunnable != null ||
+            runningQuickTriggerPresetId != null
 
         serviceScope.launch(Dispatchers.IO) {
-            if (preArmNative) {
+            if (preArmNative && !skipTargetPreload) {
                 val snap = ShizukuController.engineSnapshot.value
                 if (settings.selfCheckPassed &&
                     settings.preferredBackend != ClickGlobalSettings.BACKEND_FALLBACK &&
@@ -497,12 +586,19 @@ internal class MacroPlaybackController(
                     ShizukuController.ensureNativeIfVerified()
                 }
             }
-            if (hasEnabledPayload) {
-                ShizukuController.updateTargets(
-                    targets = targetsSnapshot,
-                    executionMode = modeSnapshot,
-                    presetLoopCount = loopSnapshot
-                )
+            if (hasEnabledPayload && !skipTargetPreload) {
+                clickEngineMutex.withLock {
+                    if (!isClicking &&
+                        runningQuickTriggerPresetId == null &&
+                        pendingAutoLockStartRunnable == null
+                    ) {
+                        ShizukuController.updateTargets(
+                            targets = targetsSnapshot,
+                            executionMode = modeSnapshot,
+                            presetLoopCount = loopSnapshot
+                        )
+                    }
+                }
             }
             ShizukuController.setTargetTriggerConfig(
                 mode = mode,
@@ -579,5 +675,6 @@ internal class MacroPlaybackController(
 
     companion object {
         private const val RUN_CANCELLED_SENTINEL = -9999
+        private const val AUTO_LOCK_START_DELAY_MS = 40L
     }
 }

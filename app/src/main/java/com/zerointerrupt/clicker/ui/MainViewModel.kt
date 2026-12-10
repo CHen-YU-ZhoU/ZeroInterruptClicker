@@ -382,10 +382,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun notifyOverlayRefresh() {
         OverlayStateHub.bumpConfigVersion()
         if (OverlayStateHub.overlayVisible.value || OverlayStateHub.activeQuickTriggerPresetIds.value.isNotEmpty()) {
-            appContext.startService(
+            OverlayService.startOrCommand(
+                appContext,
                 Intent(appContext, OverlayService::class.java).apply {
                     action = OverlayService.ACTION_REFRESH_SETTINGS
-                }
+                },
+                allowBackgroundStart = false
             )
         }
     }
@@ -734,11 +736,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         },
         onShowPresetQuickTrigger = { config -> handleShowPresetQuickTrigger(config) },
         onHidePresetQuickTrigger = { presetId ->
-            appContext.startService(
+            OverlayService.startOrCommand(
+                appContext,
                 Intent(appContext, OverlayService::class.java).apply {
                     action = OverlayService.ACTION_HIDE_QUICK_TRIGGER
                     putExtra(OverlayService.EXTRA_PRESET_ID, presetId)
-                }
+                },
+                allowBackgroundStart = false
             )
         },
         onLauncherIconModeChange = { mode ->
@@ -834,17 +838,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!Settings.canDrawOverlays(appContext)) {
             emitEffect(MainUiEffect.OpenOverlayPermissionSettings)
         } else if (OverlayStateHub.overlayVisible.value) {
-            appContext.startService(
+            OverlayService.startOrCommand(
+                appContext,
                 Intent(appContext, OverlayService::class.java).apply {
                     action = OverlayService.ACTION_STOP_OVERLAY
-                }
+                },
+                allowBackgroundStart = false
             )
         } else {
-            ContextCompat.startForegroundService(
+            OverlayService.startOrCommand(
                 appContext,
                 Intent(appContext, OverlayService::class.java).apply {
                     action = OverlayService.ACTION_START_OVERLAY
-                }
+                },
+                allowBackgroundStart = true
             )
         }
     }
@@ -857,7 +864,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ShizukuController.evaluateShizukuState()
             showMessage("请先在主页初始化向导中完成 Root 或 Shizuku 授权")
         } else {
-            ContextCompat.startForegroundService(
+            OverlayService.startOrCommand(
                 appContext,
                 Intent(appContext, OverlayService::class.java).apply {
                     action = if (rawMacro) {
@@ -865,7 +872,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         OverlayService.ACTION_START_RECORDING
                     }
-                }
+                },
+                allowBackgroundStart = true
             )
             showMessage(
                 if (rawMacro) "录宏控件已开启，切到目标画面后点「就绪」"
@@ -879,7 +887,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             emitEffect(MainUiEffect.OpenOverlayPermissionSettings)
             showMessage("请先授予悬浮窗权限")
         } else {
-            ContextCompat.startForegroundService(
+            OverlayService.startOrCommand(
                 appContext,
                 Intent(appContext, OverlayService::class.java).apply {
                     action = OverlayService.ACTION_SHOW_QUICK_TRIGGER
@@ -888,7 +896,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     putExtra(OverlayService.EXTRA_TRIGGER_SHAPE, config.shapeMode)
                     putExtra(OverlayService.EXTRA_TRIGGER_NORM_X, config.normX)
                     putExtra(OverlayService.EXTRA_TRIGGER_NORM_Y, config.normY)
-                }
+                },
+                allowBackgroundStart = true
             )
         }
     }

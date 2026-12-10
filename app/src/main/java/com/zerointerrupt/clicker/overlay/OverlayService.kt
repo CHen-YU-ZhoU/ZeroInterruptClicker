@@ -6,9 +6,11 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.database.ContentObserver
@@ -17,14 +19,17 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.service.quicksettings.TileService
 import android.view.Display
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.zerointerrupt.clicker.QuickTileService
 import com.zerointerrupt.clicker.R
+import com.zerointerrupt.clicker.logging.AppLogStore
 import com.zerointerrupt.clicker.model.ActionType
 import com.zerointerrupt.clicker.model.ClickConfigStore
 import com.zerointerrupt.clicker.model.ClickGlobalSettings
@@ -96,6 +101,7 @@ class OverlayService : Service(), ControlBarView.Listener {
 
     private lateinit var windowManager: WindowManager
     private lateinit var displayManager: DisplayManager
+    private var powerManager: PowerManager? = null
     private lateinit var themeColors: OverlayThemeColors
     private lateinit var overlayWindowManager: OverlayWindowManager
     private lateinit var anchorManager: AnchorManager
@@ -104,6 +110,9 @@ class OverlayService : Service(), ControlBarView.Listener {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var removeForegroundRunnable: Runnable? = null
+    private var isCurrentlyForeground: Boolean = false
+    private var latestStartId: Int = -1
+    private var screenOffReceiverRegistered: Boolean = false
 
     private var macroRecordOverlay: MacroRecordOverlay? = null
     private var quickTriggerManager: PresetTriggerOverlayManager? = null
@@ -133,20 +142,79 @@ class OverlayService : Service(), ControlBarView.Listener {
         }
     }
 
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                handleScreenTurnedOff("ACTION_SCREEN_OFF")
+            }
+        }
+    }
+
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) = Unit
         override fun onDisplayRemoved(displayId: Int) = Unit
         override fun onDisplayChanged(displayId: Int) {
             if (displayId == Display.DEFAULT_DISPLAY) {
-                onScreenGeometryChanged()
+                if (!isScreenInteractiveNow()) {
+                    handleScreenTurnedOff("DISPLAY_OFF")
+                } else {
+                    onScreenGeometryChanged()
+                }
             }
+        }
+    }
+
+    private fun isScreenInteractiveNow(): Boolean {
+        val interactive = try {
+            powerManager?.isInteractive != false
+        } catch (_: Throwable) {
+            true
+        }
+        if (!interactive) return false
+        val displayState = try {
+            displayManager.getDisplay(Display.DEFAULT_DISPLAY)?.state
+        } catch (_: Throwable) {
+            null
+        }
+        return displayState != Display.STATE_OFF &&
+            displayState != Display.STATE_DOZE &&
+            displayState != Display.STATE_DOZE_SUSPEND
+    }
+
+    private fun handleScreenTurnedOff(reason: String) {
+        if (::playbackController.isInitialized && playbackController.onScreenOff()) {
+            AppLogStore.i("OVERLAY", "检测到屏幕熄灭（$reason），已自动停止连点")
+        }
+    }
+
+    private fun isRootAuthModeFast(): Boolean = try {
+        ClickConfigStore.loadSettings(this).authMode == ClickGlobalSettings.AUTH_MODE_ROOT
+    } catch (_: Throwable) {
+        false
+    }
+
+    private fun stopSelfSafe() {
+        cancelScheduledRootForegroundRemoval()
+        if (latestStartId > 0) {
+            stopSelf(latestStartId)
+        } else {
+            stopSelf()
         }
     }
 
     override fun onCreate() {
         super.onCreate()
+        isServiceRunning = true
+        // Satisfy startForegroundService() contract immediately BEFORE any heavy setup or Binder
+        // IPC so Android 8–10 never hits the 5s RemoteServiceException timeout.
+        val isRootMode = isRootAuthModeFast()
+        if (pendingForegroundStart || !isRootMode) {
+            startForegroundWithNotification(scheduleRootRemoval = isRootMode)
+        }
+
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         displayManager = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
         themeColors = OverlayThemeColors.resolve(this)
 
         val initialSettings = ClickConfigStore.loadSettings(this)
@@ -272,6 +340,7 @@ class OverlayService : Service(), ControlBarView.Listener {
                 override val isOverlayFrozen: Boolean get() = this@OverlayService.isOverlayFrozen
                 override val isBarCollapsed: Boolean get() = overlayWindowManager.isBarCollapsed
                 override val isMacroRecordingActive: Boolean get() = macroRecordOverlay?.isActive() == true
+                override val isScreenInteractive: Boolean get() = isScreenInteractiveNow()
                 override val quickTriggerManager: PresetTriggerOverlayManager? get() = this@OverlayService.quickTriggerManager
 
                 override fun buildExpandedDisplayEntries(): List<ClickConfigStore.DisplayTargetEntry> =
@@ -306,7 +375,7 @@ class OverlayService : Service(), ControlBarView.Listener {
 
                 override fun requestStopSelfIfIdle() {
                     if (!normalOverlayAttached && macroRecordOverlay == null && quickTriggerManager?.hasAny() != true) {
-                        stopSelf()
+                        stopSelfSafe()
                     }
                 }
             }
@@ -320,7 +389,17 @@ class OverlayService : Service(), ControlBarView.Listener {
             onTapPreset = { presetId -> playbackController.handleQuickTriggerTap(presetId) },
             onDestroyedPreset = { presetId -> playbackController.handleQuickTriggerDestroyed(presetId) }
         )
-        startForegroundWithNotification()
+        try {
+            ContextCompat.registerReceiver(
+                this,
+                screenOffReceiver,
+                IntentFilter(Intent.ACTION_SCREEN_OFF),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            screenOffReceiverRegistered = true
+        } catch (_: Throwable) {
+            screenOffReceiverRegistered = false
+        }
         displayManager.registerDisplayListener(displayListener, null)
         anchorManager.refreshSystemShowTouchesSetting()
         try {
@@ -389,12 +468,20 @@ class OverlayService : Service(), ControlBarView.Listener {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // Re-satisfy the Android startForegroundService() contract on every non-stopping command:
-        // in Root mode the service removes its persistent foreground notification after creation
-        // while staying alive, so subsequent startForegroundService() calls skip onCreate().
+        latestStartId = startId
         val act = intent?.action
-        if (act != ACTION_STOP_OVERLAY && act != ACTION_HIDE_QUICK_TRIGGER) {
-            startForegroundWithNotification()
+        val startedAsFg = pendingForegroundStart ||
+            (intent?.getBooleanExtra(EXTRA_STARTED_AS_FOREGROUND, false) == true)
+        pendingForegroundStart = false
+        val isRootMode = isRootAuthModeFast()
+        val isStopIntent = (act == ACTION_STOP_OVERLAY || act == ACTION_HIDE_QUICK_TRIGGER)
+
+        // Unconditionally satisfy startForeground() whenever startForegroundService() was used
+        // (even if the command turns out to be a stop/exit action, preventing Android 8–10
+        // ActiveServices bringDownServiceLocked RemoteServiceException crashes), and maintain
+        // foreground priority in non-Root mode for active overlay sessions.
+        if (startedAsFg || (!isRootMode && !isStopIntent)) {
+            startForegroundWithNotification(scheduleRootRemoval = isRootMode && !isStopIntent)
         }
         when (act) {
             ACTION_STOP_OVERLAY -> {
@@ -407,7 +494,7 @@ class OverlayService : Service(), ControlBarView.Listener {
                     detachNormalOverlayOnly()
                 } else {
                     playbackController.stopClicking()
-                    stopSelf()
+                    stopSelfSafe()
                 }
                 return START_NOT_STICKY
             }
@@ -429,7 +516,7 @@ class OverlayService : Service(), ControlBarView.Listener {
                         quickTriggerManager?.activePresetIds().orEmpty()
                     )
                 } else if (!normalOverlayAttached && macroRecordOverlay == null && quickTriggerManager?.hasAny() != true) {
-                    stopSelf()
+                    stopSelfSafe()
                 }
             }
             ACTION_HIDE_QUICK_TRIGGER -> {
@@ -446,8 +533,10 @@ class OverlayService : Service(), ControlBarView.Listener {
                 enterRecordingMode(rawMacroMode = true)
             }
             ACTION_STOP_CLICKING, ACTION_RPC_STOP -> {
-                ensureNormalOverlayAttached()
                 playbackController.stopClicking()
+                if (!normalOverlayAttached && macroRecordOverlay == null && quickTriggerManager?.hasAny() != true) {
+                    stopSelfSafe()
+                }
             }
             ACTION_RPC_START -> {
                 ensureNormalOverlayAttached()
@@ -476,6 +565,11 @@ class OverlayService : Service(), ControlBarView.Listener {
                 }
             }
             ACTION_REFRESH_SETTINGS -> handleRefreshSettings()
+            null -> {
+                if (!normalOverlayAttached && macroRecordOverlay == null && quickTriggerManager?.hasAny() != true) {
+                    stopSelfSafe()
+                }
+            }
             else -> {
                 if (macroRecordOverlay?.isActive() == true) {
                     macroRecordOverlay?.dismissAll()
@@ -484,11 +578,16 @@ class OverlayService : Service(), ControlBarView.Listener {
                 ensureNormalOverlayAttached()
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun handleRefreshSettings() {
         val settings = ClickConfigStore.loadSettings(this)
+        if (settings.authMode == ClickGlobalSettings.AUTH_MODE_ROOT && isCurrentlyForeground) {
+            scheduleRootForegroundRemoval()
+        } else if (settings.authMode != ClickGlobalSettings.AUTH_MODE_ROOT && !isCurrentlyForeground) {
+            startForegroundWithNotification(scheduleRootRemoval = false)
+        }
         themeColors = OverlayThemeColors.resolve(this)
         overlayWindowManager.applyThemeColors(themeColors)
         macroRecordOverlay?.updateTheme(themeColors)
@@ -553,7 +652,17 @@ class OverlayService : Service(), ControlBarView.Listener {
     }
 
     override fun onDestroy() {
+        isServiceRunning = false
+        isCurrentlyForeground = false
+        cancelScheduledRootForegroundRemoval()
         mainHandler.removeCallbacksAndMessages(null)
+        if (screenOffReceiverRegistered) {
+            screenOffReceiverRegistered = false
+            try {
+                unregisterReceiver(screenOffReceiver)
+            } catch (_: Throwable) {
+            }
+        }
         macroRecordOverlay?.dismissAll()
         macroRecordOverlay = null
         quickTriggerManager?.dismissAll()
@@ -594,7 +703,31 @@ class OverlayService : Service(), ControlBarView.Listener {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun startForegroundWithNotification() {
+    private fun cancelScheduledRootForegroundRemoval() {
+        removeForegroundRunnable?.let { mainHandler.removeCallbacks(it) }
+        removeForegroundRunnable = null
+    }
+
+    private fun scheduleRootForegroundRemoval() {
+        cancelScheduledRootForegroundRemoval()
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val task = Runnable {
+            removeForegroundRunnable = null
+            if (!isServiceRunning || !isCurrentlyForeground) return@Runnable
+            try {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                isCurrentlyForeground = false
+                nm.cancel(NOTIFICATION_ID)
+            } catch (_: Throwable) {
+            }
+        }
+        removeForegroundRunnable = task
+        // Delay slightly instead of posting at 0ms so Android 8–10 ActiveServices & NotificationManager
+        // finish committing the foreground transition before demoting in Root mode.
+        mainHandler.postDelayed(task, ROOT_REMOVE_FOREGROUND_DELAY_MS)
+    }
+
+    private fun startForegroundWithNotification(scheduleRootRemoval: Boolean) {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
@@ -643,30 +776,27 @@ class OverlayService : Service(), ControlBarView.Listener {
             .addAction(R.drawable.ic_close, getString(R.string.action_exit_overlay), exitOverlayIntent)
             .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            isCurrentlyForeground = true
+        } catch (t: Throwable) {
+            isCurrentlyForeground = false
+            AppLogStore.e("OVERLAY", "startForeground 调用失败: ${t.message}")
+            return
         }
 
-        // Root 通道下不需要前台通知常驻：先满足 startForegroundService() 的 5s 契约后立即移除常驻通知
-        removeForegroundRunnable?.let { mainHandler.removeCallbacks(it) }
-        removeForegroundRunnable = null
-        if (ClickConfigStore.loadSettings(this).authMode == ClickGlobalSettings.AUTH_MODE_ROOT) {
-            val task = Runnable {
-                removeForegroundRunnable = null
-                try {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    nm.cancel(NOTIFICATION_ID)
-                } catch (_: Throwable) {
-                }
-            }
-            removeForegroundRunnable = task
-            mainHandler.post(task)
+        // Root 通道下不需要前台通知常驻：先满足 startForegroundService() 契约，延迟一小段窗口再安全移除通知
+        cancelScheduledRootForegroundRemoval()
+        if (scheduleRootRemoval) {
+            scheduleRootForegroundRemoval()
         }
     }
 
@@ -741,13 +871,13 @@ class OverlayService : Service(), ControlBarView.Listener {
     }
 
     private fun detachNormalOverlayOnly() {
+        normalOverlayAttached = false
         overlayWindowManager.cancelAutoCollapse()
         overlayWindowManager.dismissTunePanel()
-        anchorManager.removeAllAnchorWindows()
-        anchorManager.removeSwipeConnectorLayer()
+        anchorManager.detachAllForNormalOverlayDismiss()
         overlayWindowManager.removeControlBar()
-        normalOverlayAttached = false
         OverlayStateHub.setOverlayVisible(this, false)
+        playbackController.syncTargetTriggerConfig()
     }
 
     private fun ensureNormalOverlayAttached() {
@@ -771,8 +901,8 @@ class OverlayService : Service(), ControlBarView.Listener {
         if (!ShizukuController.isServiceConnected()) {
             ShizukuController.evaluateShizukuState()
             Toast.makeText(this, "请先在初始化向导中连接 Root 或 Shizuku 服务", Toast.LENGTH_SHORT).show()
-            if (!normalOverlayAttached) {
-                stopSelf()
+            if (!normalOverlayAttached && quickTriggerManager?.hasAny() != true) {
+                stopSelfSafe()
             }
             return
         }
@@ -808,8 +938,8 @@ class OverlayService : Service(), ControlBarView.Listener {
                 }
                 if (openPresetsTab) {
                     openAppPresetsTab(stopAfterLaunch = !normalOverlayAttached)
-                } else if (!normalOverlayAttached) {
-                    stopSelf()
+                } else if (!normalOverlayAttached && quickTriggerManager?.hasAny() != true) {
+                    stopSelfSafe()
                 }
             }
         )
@@ -860,8 +990,12 @@ class OverlayService : Service(), ControlBarView.Listener {
                     )
                 }
             }
-            if (stopAfterLaunch && !normalOverlayAttached && macroRecordOverlay == null) {
-                stopSelf()
+            if (stopAfterLaunch &&
+                !normalOverlayAttached &&
+                macroRecordOverlay == null &&
+                quickTriggerManager?.hasAny() != true
+            ) {
+                stopSelfSafe()
             }
         }
     }
@@ -1036,11 +1170,61 @@ class OverlayService : Service(), ControlBarView.Listener {
             detachNormalOverlayOnly()
         } else {
             playbackController.stopClicking()
-            stopSelf()
+            stopSelfSafe()
         }
     }
 
     companion object {
+        @Volatile
+        var isServiceRunning: Boolean = false
+            private set
+
+        @Volatile
+        private var pendingForegroundStart: Boolean = false
+
+        /**
+         * Launches or sends a command to [OverlayService].
+         *
+         * Prefers [Context.startService] when the app is in the foreground or the service is
+         * already running — avoiding unnecessary Android 8–10 `startForegroundService()` 5-second
+         * `fgRequired` crash contracts — and transparently falls back to
+         * [ContextCompat.startForegroundService] for background starts (Quick Settings Tile, RPC).
+         */
+        fun startOrCommand(
+            context: Context,
+            intent: Intent,
+            allowBackgroundStart: Boolean = true
+        ) {
+            val appCtx = context.applicationContext
+            if (!allowBackgroundStart) {
+                if (!isServiceRunning) return
+                try {
+                    appCtx.startService(intent)
+                } catch (t: Throwable) {
+                    AppLogStore.w("OVERLAY", "发送控制指令到后台服务被忽略 (${intent.action}): ${t.message}")
+                }
+                return
+            }
+
+            if (MainActivity.isResumedInForeground || isServiceRunning) {
+                try {
+                    appCtx.startService(intent)
+                    return
+                } catch (_: Throwable) {
+                    // Fall through to startForegroundService() if OEM or lifecycle blocked startService.
+                }
+            }
+
+            intent.putExtra(EXTRA_STARTED_AS_FOREGROUND, true)
+            pendingForegroundStart = true
+            try {
+                ContextCompat.startForegroundService(appCtx, intent)
+            } catch (t: Throwable) {
+                pendingForegroundStart = false
+                AppLogStore.e("OVERLAY", "启动前台服务失败 (${intent.action}): ${t.message}")
+            }
+        }
+
         const val ACTION_START_OVERLAY = "com.zerointerrupt.clicker.ACTION_START_OVERLAY"
         const val ACTION_START_RECORDING = "com.zerointerrupt.clicker.ACTION_START_RECORDING"
         const val ACTION_START_RAW_RECORDING = "com.zerointerrupt.clicker.ACTION_START_RAW_RECORDING"
@@ -1059,9 +1243,11 @@ class OverlayService : Service(), ControlBarView.Listener {
         const val EXTRA_TRIGGER_SHAPE = "trigger_shape"
         const val EXTRA_TRIGGER_NORM_X = "trigger_norm_x"
         const val EXTRA_TRIGGER_NORM_Y = "trigger_norm_y"
+        private const val EXTRA_STARTED_AS_FOREGROUND = "started_as_foreground"
 
         private const val CHANNEL_ID = "zero_interrupt_overlay_channel"
         private const val NOTIFICATION_ID = 2001
         private const val REQUEST_CODE_OPEN_PRESETS = 2002
+        private const val ROOT_REMOVE_FOREGROUND_DELAY_MS = 400L
     }
 }

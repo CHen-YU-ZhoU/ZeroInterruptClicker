@@ -260,7 +260,7 @@ fun M3WavyLinearProgressIndicator(
     gapSize: Dp = 6.dp
 ) {
     val transition = rememberInfiniteTransition(label = "wavyLinearPhase")
-    val phase by transition.animateFloat(
+    val phaseState = transition.animateFloat(
         initialValue = 0f,
         targetValue = (2.0 * PI).toFloat(),
         animationSpec = infiniteRepeatable(
@@ -277,6 +277,7 @@ fun M3WavyLinearProgressIndicator(
             .fillMaxWidth()
             .height(16.dp)
     ) {
+        val phase = phaseState.value
         val w = size.width
         val h = size.height
         val strokePx = strokeWidth.toPx()

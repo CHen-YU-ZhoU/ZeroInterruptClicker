@@ -63,14 +63,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.Layout
@@ -536,13 +535,13 @@ private fun TabContentHost(
         label = "mainTabOpticalMorph",
         modifier = Modifier.fillMaxSize()
     ) { tab ->
-        val blurRadius by transition.animateDp(
+        val blurRadiusState = transition.animateDp(
             transitionSpec = { tween(durationMillis = 135, easing = FastOutSlowInEasing) },
             label = "tabOpticalBlur"
         ) { enterExit ->
             if (enterExit == EnterExitState.Visible) 0.dp else 1.8.dp
         }
-        val veilAlpha by transition.animateFloat(
+        val veilAlphaState = transition.animateFloat(
             transitionSpec = { tween(durationMillis = 120, easing = FastOutSlowInEasing) },
             label = "tabVeilAlpha"
         ) { enterExit ->
@@ -552,15 +551,21 @@ private fun TabContentHost(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .then(
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurRadius > 0.2.dp) {
-                        Modifier.blur(blurRadius, edgeTreatment = BlurredEdgeTreatment.Unbounded)
-                    } else {
-                        Modifier
+                .graphicsLayer {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        val blurPx = blurRadiusState.value.toPx()
+                        renderEffect = if (blurPx > 0.5f) {
+                            android.graphics.RenderEffect
+                                .createBlurEffect(blurPx, blurPx, android.graphics.Shader.TileMode.DECAL)
+                                .asComposeRenderEffect()
+                        } else {
+                            null
+                        }
                     }
-                )
+                }
                 .drawWithContent {
                     drawContent()
+                    val veilAlpha = veilAlphaState.value
                     if (veilAlpha > 0.005f) {
                         drawRect(color = bgColor.copy(alpha = veilAlpha))
                     }
