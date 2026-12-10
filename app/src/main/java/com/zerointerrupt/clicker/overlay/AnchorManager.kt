@@ -171,6 +171,7 @@ internal class AnchorManager(
                 alpha = windowAlpha
             }
             windowManager.addView(view, lp)
+            OverlayCapturePrivacyHelper.trackView(view, "SwipeConnectorOverlay")
             swipeConnectorView = view
             swipeConnectorLp = lp
         } else {
@@ -200,6 +201,7 @@ internal class AnchorManager(
 
     fun removeSwipeConnectorLayer() {
         val v = swipeConnectorView ?: return
+        OverlayCapturePrivacyHelper.untrackView(v)
         try {
             windowManager.removeViewImmediate(v)
         } catch (_: Throwable) {
@@ -248,6 +250,7 @@ internal class AnchorManager(
             }
             view.syncWindowPosition(lp.x, lp.y)
             windowManager.addView(view, lp)
+            OverlayCapturePrivacyHelper.trackView(view, "AnchorPoint#${target.id}")
             anchorViews[target.id] = view
             anchorLps[target.id] = lp
         }
@@ -275,6 +278,7 @@ internal class AnchorManager(
                 }
                 endView.syncWindowPosition(endLp.x, endLp.y)
                 windowManager.addView(endView, endLp)
+                OverlayCapturePrivacyHelper.trackView(endView, "EndAnchorPoint#${target.id}")
                 endAnchorViews[target.id] = endView
                 endAnchorLps[target.id] = endLp
             }

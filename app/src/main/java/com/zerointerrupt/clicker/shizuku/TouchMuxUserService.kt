@@ -3,6 +3,7 @@ package com.zerointerrupt.clicker.shizuku
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Bundle
 import android.os.IBinder
 import android.os.RemoteCallbackList
 import android.os.SystemClock
@@ -10,6 +11,7 @@ import android.util.Log
 import android.view.InputDevice
 import android.view.InputEvent
 import android.view.MotionEvent
+import android.view.SurfaceControl
 import androidx.annotation.Keep
 import com.zerointerrupt.clicker.ClickTargetParceled
 import com.zerointerrupt.clicker.ITouchMuxCallback
@@ -1656,6 +1658,79 @@ class TouchMuxUserService() : ITouchMuxService.Stub() {
         return if (compact && sb.length > 480) sb.substring(0, 480) else sb.toString()
     }
 
+    @android.annotation.SuppressLint("BlockedPrivateApi")
+    private fun resolveSkipScreenshotFlag(): Int {
+        return try {
+            val f = SurfaceControl::class.java.getDeclaredField("SKIP_SCREENSHOT")
+            f.isAccessible = true
+            f.getInt(null)
+        } catch (_: Throwable) {
+            DEFAULT_LAYER_SKIP_SCREENSHOT_FLAG
+        }
+    }
+
+    @android.annotation.SuppressLint("BlockedPrivateApi")
+    override fun setSurfaceSkipScreenshot(surfaceBundle: Bundle?, skip: Boolean): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || surfaceBundle == null) {
+            return false
+        }
+        var sc: SurfaceControl? = null
+        return try {
+            surfaceBundle.classLoader = SurfaceControl::class.java.classLoader
+            sc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                surfaceBundle.getParcelable(KEY_SURFACE_CONTROL, SurfaceControl::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                surfaceBundle.getParcelable(KEY_SURFACE_CONTROL)
+            }
+            if (sc == null || !sc.isValid) {
+                return false
+            }
+            val tx = SurfaceControl.Transaction()
+            try {
+                var applied = false
+                try {
+                    val setSkipMethod = SurfaceControl.Transaction::class.java.getDeclaredMethod(
+                        "setSkipScreenshot",
+                        SurfaceControl::class.java,
+                        Boolean::class.javaPrimitiveType
+                    )
+                    setSkipMethod.isAccessible = true
+                    setSkipMethod.invoke(tx, sc, skip)
+                    applied = true
+                } catch (_: NoSuchMethodException) {
+                    // Android 10–12 (or OEMs without setSkipScreenshot): fall back to setFlags()
+                }
+                if (!applied) {
+                    val flag = resolveSkipScreenshotFlag()
+                    val setFlagsMethod = SurfaceControl.Transaction::class.java.getDeclaredMethod(
+                        "setFlags",
+                        SurfaceControl::class.java,
+                        Int::class.javaPrimitiveType,
+                        Int::class.javaPrimitiveType
+                    )
+                    setFlagsMethod.isAccessible = true
+                    setFlagsMethod.invoke(tx, sc, if (skip) flag else 0, flag)
+                }
+                tx.apply()
+                true
+            } finally {
+                try {
+                    tx.close()
+                } catch (_: Throwable) {
+                }
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "setSurfaceSkipScreenshot(skip=$skip) failed: ${t.message}")
+            false
+        } finally {
+            try {
+                sc?.release()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     override fun destroy() {
         if (!shuttingDown.compareAndSet(false, true)) {
             return
@@ -2661,6 +2736,8 @@ class TouchMuxUserService() : ITouchMuxService.Stub() {
         private const val VIRTUAL_INJECT_DEVICE_ID = -1
         private const val NATIVE_STATE_RUNNING_GRABBED = 2
         private const val HYBRID_MOVE_FEEDBACK_MIN_INTERVAL_NS = 8_000_000L
+        private const val DEFAULT_LAYER_SKIP_SCREENSHOT_FLAG = 0x00000040
+        const val KEY_SURFACE_CONTROL = "sc"
         private val EMPTY_INT_ARRAY = IntArray(0)
         private val EMPTY_FLOAT_ARRAY = FloatArray(0)
 

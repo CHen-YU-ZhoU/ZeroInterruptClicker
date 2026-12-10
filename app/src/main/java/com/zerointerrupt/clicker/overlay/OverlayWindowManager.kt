@@ -4,24 +4,18 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
-import android.content.res.ColorStateList
 import android.graphics.PixelFormat
-import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.view.animation.LinearInterpolator
 import android.view.animation.PathInterpolator
-import android.widget.LinearLayout
-import android.widget.TextView
 import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.dynamicanimation.animation.SpringAnimation
 import androidx.dynamicanimation.animation.SpringForce
-import com.google.android.material.switchmaterial.SwitchMaterial
 import com.zerointerrupt.clicker.model.ActionType
 import com.zerointerrupt.clicker.model.ClickConfigStore
 import com.zerointerrupt.clicker.model.ClickTarget
@@ -54,7 +48,6 @@ internal class OverlayWindowManager(
         fun onControlBarLayoutChanged()
         fun onDragDismissOverlay()
         fun onTargetActionTypeChanged(target: ClickTarget)
-        fun onExecutionModeChanged(mode: ExecutionMode)
         fun onTargetParamsChanged(refreshVisuals: Boolean)
     }
 
@@ -67,9 +60,10 @@ internal class OverlayWindowManager(
     var dockRight: Boolean = ClickConfigStore.loadControlBarDockRight(context)
         private set
 
-    var tunePanelView: View? = null
+    var tunePanelView: AnchorTunePanelView? = null
         private set
     private var tunePanelLp: WindowManager.LayoutParams? = null
+    private var lastTunePanelPos: Pair<Int, Int>? = null
 
     private val autoCollapseRunnable = Runnable { collapseControlBar() }
 
@@ -136,6 +130,7 @@ internal class OverlayWindowManager(
 
     fun removeViewSafely(view: View?) {
         if (view == null) return
+        OverlayCapturePrivacyHelper.untrackView(view)
         try {
             windowManager.removeViewImmediate(view)
         } catch (_: Throwable) {
@@ -156,6 +151,8 @@ internal class OverlayWindowManager(
 
     fun applyThemeColors(colors: OverlayThemeColors) {
         controlBarView?.applyThemeColors(colors)
+        bottomDismissView?.updateColors(colors)
+        tunePanelView?.applyThemeColors(colors)
     }
 
     fun attachControlBar() {
@@ -185,6 +182,7 @@ internal class OverlayWindowManager(
         bar.syncWindowPosition(lp.x, lp.y)
         ensureControlBarDismissTargetAttached()
         windowManager.addView(bar, lp)
+        OverlayCapturePrivacyHelper.trackView(bar, "ControlBar")
         controlBarView = bar
         controlBarLp = lp
         isBarCollapsed = false
@@ -207,6 +205,7 @@ internal class OverlayWindowManager(
         try {
             windowManager.removeViewImmediate(bar)
             windowManager.addView(bar, lp)
+            OverlayCapturePrivacyHelper.trackView(bar, "ControlBar")
         } catch (_: Throwable) {
         }
     }
@@ -448,6 +447,7 @@ internal class OverlayWindowManager(
         }
         return try {
             windowManager.addView(view, lp)
+            OverlayCapturePrivacyHelper.trackView(view, "ControlBarDismiss")
             bottomDismissView = view
             bottomDismissLp = lp
             true
@@ -476,6 +476,7 @@ internal class OverlayWindowManager(
         setDismissRefreshRateBoost(true)
         bottomDismissView?.let { view ->
             view.visibility = View.VISIBLE
+            OverlayCapturePrivacyHelper.trackView(view, "ControlBarDismiss")
             view.animateIn()
         }
     }
@@ -537,6 +538,21 @@ internal class OverlayWindowManager(
             barLp.y = barLp.y.coerceIn(0, (screenHeightPx - h).coerceAtLeast(0))
             bar.syncWindowPosition(barLp.x, barLp.y)
             windowManager.updateViewLayout(bar, barLp)
+        }
+        val panel = tunePanelView
+        val pLp = tunePanelLp
+        if (panel != null && pLp != null) {
+            panel.updateMaxHeightForScreen(screenHeightPx)
+            val pw = if (panel.width > 0) panel.width else pLp.width.coerceAtLeast((248f * density).roundToInt())
+            val ph = if (panel.height > 0) panel.height else (240f * density).roundToInt()
+            pLp.x = pLp.x.coerceIn(0, (screenWidthPx - pw).coerceAtLeast(0))
+            pLp.y = pLp.y.coerceIn(0, (screenHeightPx - ph).coerceAtLeast(0))
+            panel.syncWindowPosition(pLp.x, pLp.y)
+            lastTunePanelPos = pLp.x to pLp.y
+            try {
+                windowManager.updateViewLayout(panel, pLp)
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -687,6 +703,8 @@ internal class OverlayWindowManager(
 
     fun dismissTunePanel() {
         val panel = tunePanelView ?: return
+        panel.dismissPopupsAndKeyboard()
+        OverlayCapturePrivacyHelper.untrackView(panel)
         try {
             windowManager.removeViewImmediate(panel)
         } catch (_: Throwable) {
@@ -703,297 +721,104 @@ internal class OverlayWindowManager(
             ?: return
 
         cancelAutoCollapse()
+        val settings = ClickConfigStore.loadSettings(context)
+        val metrics = ShizukuController.getDisplayScreenMetrics(context)
+
+        // Zero-flicker in-place refresh when the panel is already attached!
+        val existingPanel = tunePanelView
+        if (existingPanel != null && existingPanel.isAttachedToWindow) {
+            existingPanel.updateMaxHeightForScreen(metrics.heightPx)
+            existingPanel.applyThemeColors(host.themeColors)
+            existingPanel.bindTarget(target, host.activeExecutionMode, settings)
+            refreshControlBarState()
+            return
+        }
+
         dismissTunePanel()
 
-        val colors = host.themeColors
-        val settings = ClickConfigStore.loadSettings(context)
-        val d = context.resources.displayMetrics.density
-        val pad = (14f * d).roundToInt()
-        val panelWidth = (268f * d).roundToInt()
-        val themedCtx = colors.themedContext
+        val panelWidth = (256f * density).roundToInt()
+            .coerceAtMost((metrics.widthPx - (16f * density).roundToInt()).coerceAtLeast((220f * density).roundToInt()))
 
-        val root = LinearLayout(themedCtx).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, pad)
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = 22f * d
-                setColor(colors.surfaceContainerHigh)
-                setStroke((1f * d).roundToInt().coerceAtLeast(1), colors.outlineVariant)
-            }
-        }
-
-        val titleRow = LinearLayout(themedCtx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val titleTv = TextView(themedCtx).apply {
-            text = "手势 #${target.index}  (${target.x.roundToInt()}, ${target.y.roundToInt()})"
-            setTextColor(colors.onSurface)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
-            paint.isFakeBoldText = true
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val closeTv = TextView(themedCtx).apply {
-            text = "完成"
-            isClickable = true
-            setTextColor(colors.onPrimaryContainer)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            paint.isFakeBoldText = true
-            setPadding((12f * d).roundToInt(), (5f * d).roundToInt(), (12f * d).roundToInt(), (5f * d).roundToInt())
-            val pillBg = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = 14f * d
-                setColor(colors.primaryContainer)
-            }
-            background = colors.createRippleDrawable(pillBg)
-            setOnClickListener {
-                dismissTunePanel()
-                scheduleAutoCollapse(IDLE_COLLAPSE_DELAY_MS)
-            }
-        }
-        titleRow.addView(titleTv)
-        titleRow.addView(closeTv)
-        root.addView(titleRow)
-
-        val gestureLabel = TextView(themedCtx).apply {
-            text = "手势类型"
-            setTextColor(colors.onSurfaceVariant)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(0, (8f * d).roundToInt(), 0, (4f * d).roundToInt())
-        }
-        root.addView(gestureLabel)
-
-        val gestureRow = LinearLayout(themedCtx).apply { orientation = LinearLayout.HORIZONTAL }
-        listOf(ActionType.TAP, ActionType.SWIPE, ActionType.HOLD).forEach { act ->
-            gestureRow.addView(createChipButton(themedCtx, act.label, target.actionType == act, colors) {
-                if (target.actionType != act) {
-                    target.actionType = act
-                    if (act == ActionType.TAP) {
-                        target.intervalMs = settings.defaultIntervalMs
-                        target.pressDurationMs = settings.defaultPressDurationMs
+        val panel = AnchorTunePanelView(
+            context = context,
+            initialColors = host.themeColors,
+            callbacks = object : AnchorTunePanelView.Callbacks {
+                override fun onDragStart() {
+                    val p = tunePanelView ?: return
+                    val lp = tunePanelLp ?: return
+                    if (HighRefreshRateHelper.applyOverlayAnimationBoost(context, lp, boost = true)) {
+                        try {
+                            windowManager.updateViewLayout(p, lp)
+                        } catch (_: Throwable) {
+                        }
                     }
+                }
+
+                override fun onDragMove(newLpX: Int, newLpY: Int) {
+                    val p = tunePanelView ?: return
+                    val lp = tunePanelLp ?: return
+                    val m = ShizukuController.getDisplayScreenMetrics(context)
+                    val pw = if (p.width > 0) p.width else panelWidth
+                    val ph = if (p.height > 0) p.height else (200f * density).roundToInt()
+                    lp.x = newLpX.coerceIn(0, (m.widthPx - pw).coerceAtLeast(0))
+                    lp.y = newLpY.coerceIn(0, (m.heightPx - ph).coerceAtLeast(0))
+                    p.syncWindowPosition(lp.x, lp.y)
+                    lastTunePanelPos = lp.x to lp.y
+                    try {
+                        windowManager.updateViewLayout(p, lp)
+                    } catch (_: Throwable) {
+                    }
+                }
+
+                override fun onDragEnd() {
+                    val p = tunePanelView ?: return
+                    val lp = tunePanelLp ?: return
+                    if (HighRefreshRateHelper.applyOverlayAnimationBoost(context, lp, boost = false)) {
+                        try {
+                            windowManager.updateViewLayout(p, lp)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+
+                override fun onRequestKeyboardFocus(focusable: Boolean) {
+                    val p = tunePanelView ?: return
+                    val lp = tunePanelLp ?: return
+                    val nextFlags = if (focusable) {
+                        lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+                    } else {
+                        lp.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    }
+                    if (lp.flags != nextFlags) {
+                        lp.flags = nextFlags
+                        try {
+                            windowManager.updateViewLayout(p, lp)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+
+                override fun onActionTypeChanged(target: ClickTarget) {
                     host.onTargetActionTypeChanged(target)
-                    showOrUpdateTunePanel(forceShow = true)
                 }
-            })
-        }
-        root.addView(gestureRow)
 
-        val execRow = LinearLayout(themedCtx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, (6f * d).roundToInt(), 0, 0)
-        }
-        ExecutionMode.entries.forEach { mode ->
-            execRow.addView(createChipButton(themedCtx, mode.label, host.activeExecutionMode == mode, colors) {
-                if (host.activeExecutionMode != mode) {
-                    host.onExecutionModeChanged(mode)
-                    showOrUpdateTunePanel(forceShow = true)
+                override fun onTargetParamsChanged(refreshVisuals: Boolean) {
+                    host.onTargetParamsChanged(refreshVisuals)
                 }
-            })
-        }
-        root.addView(execRow)
 
-        if (target.actionType == ActionType.TAP) {
-            val globalTapInfoTv = TextView(themedCtx).apply {
-                text = "连点节拍: 间隔 ${settings.defaultIntervalMs}ms · 按压 ${settings.defaultPressDurationMs}ms\n（在主界面「调校 → 连点设置」统一调整）"
-                setTextColor(colors.onSurfaceVariant)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                setPadding(0, (10f * d).roundToInt(), 0, (2f * d).roundToInt())
-            }
-            root.addView(globalTapInfoTv)
-        } else {
-            val intervalValueTv = TextView(themedCtx).apply {
-                text = "循环间隔: ${target.intervalMs} ms"
-                setTextColor(colors.onSurfaceVariant)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                setPadding(0, (9f * d).roundToInt(), 0, (4f * d).roundToInt())
-            }
-            root.addView(intervalValueTv)
-
-            val intervalPresetChips = mutableListOf<Pair<Long, TextView>>()
-            fun refreshIntervalPresetHighlight() {
-                intervalPresetChips.forEach { (preset, chip) ->
-                    styleChipButton(chip, selected = (target.intervalMs == preset), colors = colors)
+                override fun onDismissRequested() {
+                    dismissTunePanel()
+                    scheduleAutoCollapse(IDLE_COLLAPSE_DELAY_MS)
                 }
             }
-
-            val minIntervalForMode = if (host.activeExecutionMode == ExecutionMode.SEQUENTIAL) {
-                ClickTarget.MIN_STAGE_GAP_MS
-            } else {
-                ClickTarget.MIN_INTERVAL_MS
-            }
-            val intervalBtnRow = LinearLayout(themedCtx).apply { orientation = LinearLayout.HORIZONTAL }
-            listOf(-50L to "-50", -10L to "-10", 10L to "+10", 50L to "+50").forEach { (delta, label) ->
-                intervalBtnRow.addView(createChipButton(themedCtx, label, false, colors) {
-                    target.intervalMs = (target.intervalMs + delta)
-                        .coerceIn(minIntervalForMode, ClickTarget.MAX_INTERVAL_MS)
-                    intervalValueTv.text = "循环间隔: ${target.intervalMs} ms"
-                    refreshIntervalPresetHighlight()
-                    host.onTargetParamsChanged(refreshVisuals = false)
-                })
-            }
-            root.addView(intervalBtnRow)
-
-            val intervalPresetRow = LinearLayout(themedCtx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(0, (5f * d).roundToInt(), 0, 0)
-            }
-            val presetOptions = if (host.activeExecutionMode == ExecutionMode.SEQUENTIAL) {
-                listOf(0L, 30L, 80L, 200L)
-            } else {
-                listOf(10L, 30L, 80L, 200L)
-            }
-            presetOptions.forEach { preset ->
-                val label = if (preset == 0L) "无缝(0)" else "${preset}ms"
-                val chip = createChipButton(themedCtx, label, target.intervalMs == preset, colors) {
-                    target.intervalMs = preset
-                    intervalValueTv.text = "循环间隔: ${target.intervalMs} ms"
-                    refreshIntervalPresetHighlight()
-                    host.onTargetParamsChanged(refreshVisuals = false)
-                }
-                intervalPresetChips += preset to chip
-                intervalPresetRow.addView(chip)
-            }
-            root.addView(intervalPresetRow)
-
-            if (target.actionType == ActionType.SWIPE) {
-                val swipeValueTv = TextView(themedCtx).apply {
-                    text = "滑动耗时: ${target.swipeDurationMs} ms"
-                    setTextColor(colors.onSurfaceVariant)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                    setPadding(0, (9f * d).roundToInt(), 0, (4f * d).roundToInt())
-                }
-                root.addView(swipeValueTv)
-                val swipeChips = mutableListOf<Pair<Long, TextView>>()
-                val swipeRow = LinearLayout(themedCtx).apply { orientation = LinearLayout.HORIZONTAL }
-                listOf(150L, 320L, 600L, 1000L).forEach { preset ->
-                    val chip = createChipButton(themedCtx, "${preset}ms", target.swipeDurationMs == preset, colors) {
-                        target.swipeDurationMs = preset
-                        swipeValueTv.text = "滑动耗时: ${target.swipeDurationMs} ms"
-                        swipeChips.forEach { (p, c) -> styleChipButton(c, target.swipeDurationMs == p, colors) }
-                        host.onTargetParamsChanged(refreshVisuals = false)
-                    }
-                    swipeChips += preset to chip
-                    swipeRow.addView(chip)
-                }
-                root.addView(swipeRow)
-            } else {
-                val pressValueTv = TextView(themedCtx).apply {
-                    text = "长按时长(连招模式): ${target.pressDurationMs} ms"
-                    setTextColor(colors.onSurfaceVariant)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                    setPadding(0, (9f * d).roundToInt(), 0, (4f * d).roundToInt())
-                }
-                root.addView(pressValueTv)
-
-                val pressPresetChips = mutableListOf<Pair<Long, TextView>>()
-                val pressPresetRow = LinearLayout(themedCtx).apply { orientation = LinearLayout.HORIZONTAL }
-                listOf(300L, 800L, 1500L, 3000L).forEach { preset ->
-                    val chip = createChipButton(themedCtx, "${preset}ms", target.pressDurationMs == preset, colors) {
-                        target.pressDurationMs = preset
-                        pressValueTv.text = "长按时长(连招模式): ${target.pressDurationMs} ms"
-                        pressPresetChips.forEach { (p, c) -> styleChipButton(c, target.pressDurationMs == p, colors) }
-                        host.onTargetParamsChanged(refreshVisuals = false)
-                    }
-                    pressPresetChips += preset to chip
-                    pressPresetRow.addView(chip)
-                }
-                root.addView(pressPresetRow)
-            }
-        }
-
-        fun formatRepeatLabel(count: Int): String =
-            if (count <= 0) "循环次数: 无限 (0)" else "循环次数: $count 次"
-
-        val repeatValueTv = TextView(themedCtx).apply {
-            text = formatRepeatLabel(target.repeatCount)
-            setTextColor(colors.onSurfaceVariant)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            setPadding(0, (9f * d).roundToInt(), 0, (4f * d).roundToInt())
-        }
-        root.addView(repeatValueTv)
-
-        val repeatPresetChips = mutableListOf<Pair<Int, TextView>>()
-        fun refreshRepeatPresetHighlight() {
-            repeatPresetChips.forEach { (presetVal, chip) ->
-                styleChipButton(chip, selected = (target.repeatCount == presetVal), colors = colors)
-            }
-        }
-
-        val repeatStepRow = LinearLayout(themedCtx).apply { orientation = LinearLayout.HORIZONTAL }
-        listOf(-5 to "-5", -1 to "-1", 1 to "+1", 5 to "+5").forEach { (delta, label) ->
-            repeatStepRow.addView(createChipButton(themedCtx, label, false, colors) {
-                target.repeatCount = (target.repeatCount + delta)
-                    .coerceIn(ClickTarget.MIN_REPEAT_COUNT, ClickTarget.MAX_REPEAT_COUNT)
-                repeatValueTv.text = formatRepeatLabel(target.repeatCount)
-                refreshRepeatPresetHighlight()
-                host.onTargetParamsChanged(refreshVisuals = false)
-            })
-        }
-        root.addView(repeatStepRow)
-
-        val repeatPresetRow = LinearLayout(themedCtx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, (5f * d).roundToInt(), 0, 0)
-        }
-        listOf(0 to "无限", 1 to "1次", 3 to "3次", 5 to "5次").forEach { (presetVal, chipLabel) ->
-            val chip = createChipButton(themedCtx, chipLabel, target.repeatCount == presetVal, colors) {
-                target.repeatCount = presetVal
-                repeatValueTv.text = formatRepeatLabel(target.repeatCount)
-                refreshRepeatPresetHighlight()
-                host.onTargetParamsChanged(refreshVisuals = false)
-            }
-            repeatPresetChips += presetVal to chip
-            repeatPresetRow.addView(chip)
-        }
-        root.addView(repeatPresetRow)
-
-        val thumbTint = ColorStateList(
-            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-            intArrayOf(colors.onPrimary, colors.onSurfaceVariant)
         )
-        val trackTint = ColorStateList(
-            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-            intArrayOf(colors.primary, colors.surfaceContainerHighest)
-        )
+        panel.updateMaxHeightForScreen(metrics.heightPx)
+        panel.bindTarget(target, host.activeExecutionMode, settings)
 
-        if (target.actionType == ActionType.TAP) {
-            val jitterSwitch = SwitchMaterial(themedCtx).apply {
-                text = "拟人高斯抖动 (±${settings.jitterRadiusPx.roundToInt()}px)"
-                setTextColor(colors.onSurface)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                setPadding(0, (6f * d).roundToInt(), 0, 0)
-                thumbTintList = thumbTint
-                trackTintList = trackTint
-                isChecked = target.microJitter
-                setOnCheckedChangeListener { _, checked ->
-                    target.microJitter = checked
-                    host.onTargetParamsChanged(refreshVisuals = true)
-                }
-            }
-            root.addView(jitterSwitch)
-        }
-
-        val enabledSwitch = SwitchMaterial(themedCtx).apply {
-            text = "启用该锚点"
-            setTextColor(colors.onSurface)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            thumbTintList = thumbTint
-            trackTintList = trackTint
-            isChecked = target.enabled
-            setOnCheckedChangeListener { _, checked ->
-                target.enabled = checked
-                host.onTargetParamsChanged(refreshVisuals = true)
-            }
-        }
-        root.addView(enabledSwitch)
-
-        val metrics = ShizukuController.getDisplayScreenMetrics(context)
         val barLp = controlBarLp
-        val barWidth = controlBarView?.getCurrentWidthPx() ?: (52f * d).roundToInt()
-        val gap = (10f * d).roundToInt()
-        val preferredX = if (barLp != null) {
+        val barWidth = controlBarView?.getCurrentWidthPx() ?: (52f * density).roundToInt()
+        val gap = (10f * density).roundToInt()
+        val defaultX = if (barLp != null) {
             if (barLp.x + barWidth + gap + panelWidth <= metrics.widthPx) {
                 barLp.x + barWidth + gap
             } else {
@@ -1001,9 +826,13 @@ internal class OverlayWindowManager(
             }
         } else {
             ((metrics.widthPx - panelWidth) / 2).coerceAtLeast(8)
-        }.coerceIn(0, (metrics.widthPx - panelWidth - 8).coerceAtLeast(0))
-        val preferredY = (barLp?.y ?: (metrics.heightPx * 0.2f).roundToInt())
-            .coerceIn(16, (metrics.heightPx - (320f * d).roundToInt()).coerceAtLeast(16))
+        }
+        val defaultY = (barLp?.y ?: (metrics.heightPx * 0.16f).roundToInt())
+        val saved = lastTunePanelPos
+        val preferredX = (saved?.first ?: defaultX)
+            .coerceIn(0, (metrics.widthPx - panelWidth - 8).coerceAtLeast(0))
+        val preferredY = (saved?.second ?: defaultY)
+            .coerceIn(16, (metrics.heightPx - (240f * density).roundToInt()).coerceAtLeast(16))
 
         val lp = createBaseOverlayParams(
             panelWidth,
@@ -1012,10 +841,13 @@ internal class OverlayWindowManager(
         ).apply {
             x = preferredX
             y = preferredY
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
         }
 
-        windowManager.addView(root, lp)
-        tunePanelView = root
+        panel.syncWindowPosition(lp.x, lp.y)
+        windowManager.addView(panel, lp)
+        OverlayCapturePrivacyHelper.trackView(panel, "AnchorTunePanel")
+        tunePanelView = panel
         tunePanelLp = lp
         refreshControlBarState()
     }
@@ -1072,6 +904,7 @@ internal class OverlayWindowManager(
         controlBarLp = newLp
         newBar.syncWindowPosition(newLp.x, newLp.y)
         windowManager.addView(newBar, newLp)
+        OverlayCapturePrivacyHelper.trackView(newBar, "ControlBarHandoff")
 
         val cleanupStale = Runnable {
             if (handoffStaleBar === oldBar) {
@@ -1349,47 +1182,6 @@ internal class OverlayWindowManager(
             }
             start()
         }
-    }
-
-    private fun createChipButton(
-        ctx: Context,
-        label: String,
-        selected: Boolean,
-        colors: OverlayThemeColors,
-        onClick: () -> Unit
-    ): TextView {
-        val d = context.resources.displayMetrics.density
-        return TextView(ctx).apply {
-            text = label
-            gravity = Gravity.CENTER
-            isClickable = true
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            setPadding(0, (6f * d).roundToInt(), 0, (6f * d).roundToInt())
-            layoutParams = LinearLayout.LayoutParams(
-                0,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                1f
-            ).apply {
-                marginEnd = (5f * d).roundToInt()
-            }
-            styleChipButton(this, selected, colors)
-            setOnClickListener { onClick() }
-        }
-    }
-
-    private fun styleChipButton(chip: TextView, selected: Boolean, colors: OverlayThemeColors) {
-        val d = context.resources.displayMetrics.density
-        chip.setTextColor(if (selected) colors.onPrimaryContainer else colors.onSecondaryContainer)
-        chip.paint.isFakeBoldText = selected
-        val chipBg = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = 10f * d
-            setColor(if (selected) colors.primaryContainer else colors.secondaryContainer)
-            if (!selected) {
-                setStroke(1, colors.outlineVariant)
-            }
-        }
-        chip.background = colors.createRippleDrawable(chipBg)
     }
 
     companion object {

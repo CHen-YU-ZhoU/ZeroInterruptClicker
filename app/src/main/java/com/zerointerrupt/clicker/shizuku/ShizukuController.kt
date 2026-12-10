@@ -7,12 +7,14 @@ import android.content.pm.PackageManager
 import android.hardware.display.DisplayManager
 import android.os.Binder
 import android.os.Build
+import android.os.Bundle
 import android.os.IBinder
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Display
 import android.view.Surface
+import android.view.SurfaceControl
 import android.view.WindowManager
 import com.zerointerrupt.clicker.BuildConfig
 import com.zerointerrupt.clicker.ITouchMuxCallback
@@ -1373,6 +1375,36 @@ object ShizukuController {
         } catch (t: Throwable) {
             Log.w(TAG, "captureTouchEvents failed", t)
             "ERROR: ${t.message}"
+        }
+    }
+
+    fun setSurfaceSkipScreenshot(surfaceControl: SurfaceControl, skip: Boolean): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        val svc = service ?: return false
+        if (!surfaceControl.isValid) return false
+        return try {
+            val bundle = Bundle(1).apply {
+                putParcelable(TouchMuxUserService.KEY_SURFACE_CONTROL, surfaceControl)
+            }
+            svc.setSurfaceSkipScreenshot(bundle, skip)
+        } catch (t: Throwable) {
+            Log.w(TAG, "setSurfaceSkipScreenshot failed: ${t.message}")
+            false
+        }
+    }
+
+    fun setSurfaceSkipScreenshotAsync(
+        surfaceControl: SurfaceControl,
+        skip: Boolean,
+        onResult: ((Boolean) -> Unit)? = null
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            onResult?.invoke(false)
+            return
+        }
+        scope.launch {
+            val ok = setSurfaceSkipScreenshot(surfaceControl, skip)
+            onResult?.invoke(ok)
         }
     }
 

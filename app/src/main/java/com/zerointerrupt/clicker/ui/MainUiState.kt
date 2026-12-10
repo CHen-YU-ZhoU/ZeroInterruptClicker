@@ -67,6 +67,7 @@ data class MainUiState(
     val rpcServerRunning: Boolean = false,
     val logCaptureEnabled: Boolean = false,
     val logLevel: Int = ClickGlobalSettings.DEFAULT_LOG_LEVEL,
+    val hideOverlayFromCapture: Boolean = false,
     val logEntries: List<AppLogEntry> = emptyList(),
     val isCheckingUpdate: Boolean = false,
     val appVersionName: String = BuildConfig.VERSION_NAME
@@ -163,6 +164,7 @@ data class MainScreenCallbacks(
     val onCopyText: (label: String, text: String) -> Unit,
     val onLogCaptureEnabledChange: (Boolean) -> Unit = {},
     val onLogLevelChange: (Int) -> Unit = {},
+    val onHideOverlayFromCaptureChange: (Boolean) -> Unit = {},
     val onCaptureDiagnosticSnapshot: () -> Unit = {},
     val onExportLogs: (List<AppLogEntry>) -> Unit = {},
     val onCheckUpdate: () -> Unit = {}

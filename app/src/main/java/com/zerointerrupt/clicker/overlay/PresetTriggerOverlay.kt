@@ -154,6 +154,7 @@ class PresetTriggerOverlayManager(
 
         try {
             windowManager.addView(view, lp)
+            OverlayCapturePrivacyHelper.trackView(view, "QuickTriggerBubble:${preset.id}")
             val entry = Entry(
                 presetId = preset.id,
                 presetName = preset.name,
@@ -533,6 +534,7 @@ class PresetTriggerOverlayManager(
         }
         try {
             windowManager.addView(view, lp)
+            OverlayCapturePrivacyHelper.trackView(view, "QuickTriggerDismiss")
             dismissOverlayView = view
             dismissOverlayLp = lp
         } catch (_: Throwable) {
@@ -552,6 +554,7 @@ class PresetTriggerOverlayManager(
         setDismissRefreshRateBoost(true)
         dismissOverlayView?.let { view ->
             view.visibility = View.VISIBLE
+            OverlayCapturePrivacyHelper.trackView(view, "QuickTriggerDismiss")
             view.animateIn()
         }
     }
@@ -625,6 +628,7 @@ class PresetTriggerOverlayManager(
 
     private fun removeViewSafely(view: View?) {
         if (view == null) return
+        OverlayCapturePrivacyHelper.untrackView(view)
         try {
             windowManager.removeViewImmediate(view)
         } catch (_: Throwable) {

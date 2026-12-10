@@ -1,5 +1,6 @@
 package com.zerointerrupt.clicker;
 
+import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import com.zerointerrupt.clicker.ClickTargetParceled;
 import com.zerointerrupt.clicker.ITouchMuxCallback;
@@ -90,5 +91,6 @@ interface ITouchMuxService {
     );
     boolean launchActivityViaShell(String packageName, String className, String openTab);
     String captureTouchEvents(int durationSec, String touchNodeHint, boolean compact);
+    boolean setSurfaceSkipScreenshot(in Bundle surfaceBundle, boolean skip);
     void destroy();
 }

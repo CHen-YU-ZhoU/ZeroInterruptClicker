@@ -116,6 +116,14 @@ fun LabTab(
                         onCheckedChange = callbacks.onDynamicColorChange
                     )
 
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.35f))
+
+                    LabSwitchRow(
+                        title = "录屏隐身",
+                        checked = state.hideOverlayFromCapture,
+                        onCheckedChange = callbacks.onHideOverlayFromCaptureChange
+                    )
+
                 HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.35f))
 
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -594,21 +602,34 @@ private fun LabSwitchRow(
     title: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    subtitle: String? = null,
     enabled: Boolean = true
 ) {
+    val cs = MaterialTheme.colorScheme
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
+        Column(
             modifier = Modifier
                 .weight(1f)
-                .padding(end = 12.dp)
-        )
+                .padding(end = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant
+                )
+            }
+        }
         CheckSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange,

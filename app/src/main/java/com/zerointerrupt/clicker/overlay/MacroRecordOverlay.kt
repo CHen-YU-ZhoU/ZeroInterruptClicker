@@ -157,6 +157,7 @@ class MacroRecordOverlay(
             y = (metrics.heightPx * 0.14f).roundToInt().coerceAtLeast((56f * d).roundToInt())
         }
         windowManager.addView(view, lp)
+        OverlayCapturePrivacyHelper.trackView(view, "MacroRecordBar")
         barView = view
         barLp = lp
     }
@@ -379,6 +380,7 @@ class MacroRecordOverlay(
         }
 
         windowManager.addView(modal, lp)
+        OverlayCapturePrivacyHelper.trackView(modal, "MacroRecordPreview")
         previewView = modal
     }
 
@@ -458,6 +460,7 @@ class MacroRecordOverlay(
         }
 
         windowManager.addView(modal, lp)
+        OverlayCapturePrivacyHelper.trackView(modal, "RawMacroRecordPreview")
         previewView = modal
     }
 
@@ -474,6 +477,7 @@ class MacroRecordOverlay(
 
     private fun removeBar() {
         val v = barView ?: return
+        OverlayCapturePrivacyHelper.untrackView(v)
         try {
             windowManager.removeViewImmediate(v)
         } catch (_: Throwable) {
@@ -484,6 +488,7 @@ class MacroRecordOverlay(
 
     private fun removePreview() {
         val v = previewView ?: return
+        OverlayCapturePrivacyHelper.untrackView(v)
         try {
             windowManager.removeViewImmediate(v)
         } catch (_: Throwable) {

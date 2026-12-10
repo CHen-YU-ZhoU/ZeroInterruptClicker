@@ -559,7 +559,8 @@ data class ClickGlobalSettings(
     val authMode: Int = AUTH_MODE_SHIZUKU,
     val rootAuthorizedEver: Boolean = false,
     val logCaptureEnabled: Boolean = false,
-    val logLevel: Int = DEFAULT_LOG_LEVEL
+    val logLevel: Int = DEFAULT_LOG_LEVEL,
+    val hideOverlayFromCapture: Boolean = false
 ) {
     val targetTriggerMode: Int
         get() = when {
@@ -652,6 +653,7 @@ object ClickConfigStore {
     private const val KEY_ROOT_AUTHORIZED_EVER = "root_authorized_ever"
     private const val KEY_LOG_CAPTURE_ENABLED = "log_capture_enabled"
     private const val KEY_LOG_LEVEL = "log_level"
+    private const val KEY_HIDE_OVERLAY_FROM_CAPTURE = "hide_overlay_from_capture"
     private const val KEY_MIGRATED_CONCURRENT_ZERO = "migrated_concurrent_zero_v3"
 
     private const val KEY_CONTROL_BAR_X = "control_bar_x"
@@ -737,7 +739,8 @@ object ClickConfigStore {
                 .coerceIn(ClickGlobalSettings.AUTH_MODE_SHIZUKU, ClickGlobalSettings.AUTH_MODE_ROOT),
             rootAuthorizedEver = prefs.getBoolean(KEY_ROOT_AUTHORIZED_EVER, false),
             logCaptureEnabled = prefs.getBoolean(KEY_LOG_CAPTURE_ENABLED, false),
-            logLevel = prefs.getInt(KEY_LOG_LEVEL, ClickGlobalSettings.DEFAULT_LOG_LEVEL).coerceIn(0, 4)
+            logLevel = prefs.getInt(KEY_LOG_LEVEL, ClickGlobalSettings.DEFAULT_LOG_LEVEL).coerceIn(0, 4),
+            hideOverlayFromCapture = prefs.getBoolean(KEY_HIDE_OVERLAY_FROM_CAPTURE, false)
         )
     }
 
@@ -797,6 +800,7 @@ object ClickConfigStore {
             .putBoolean(KEY_ROOT_AUTHORIZED_EVER, settings.rootAuthorizedEver)
             .putBoolean(KEY_LOG_CAPTURE_ENABLED, settings.logCaptureEnabled)
             .putInt(KEY_LOG_LEVEL, settings.logLevel.coerceIn(0, 4))
+            .putBoolean(KEY_HIDE_OVERLAY_FROM_CAPTURE, settings.hideOverlayFromCapture)
             .apply()
     }
 

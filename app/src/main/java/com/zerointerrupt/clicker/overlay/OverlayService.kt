@@ -219,6 +219,7 @@ class OverlayService : Service(), ControlBarView.Listener {
 
         val initialSettings = ClickConfigStore.loadSettings(this)
         lastAutoLockOnStart = initialSettings.autoLockOnStart
+        OverlayCapturePrivacyHelper.setEnabled(initialSettings.hideOverlayFromCapture)
 
         overlayWindowManager = OverlayWindowManager(
             context = this,
@@ -260,20 +261,6 @@ class OverlayService : Service(), ControlBarView.Listener {
                     }
                 }
 
-                override fun onExecutionModeChanged(mode: ExecutionMode) {
-                    activeExecutionMode = mode
-                    ClickConfigStore.setPresetExecutionMode(this@OverlayService, activePresetId, mode)
-                    if (mode == ExecutionMode.SEQUENTIAL) {
-                        for (t in anchorManager.targets) if (t.repeatCount == 0) t.repeatCount = 1
-                    } else {
-                        for (t in anchorManager.targets) if (t.actionType != ActionType.SUB_PRESET && t.repeatCount == 1) t.repeatCount = 0
-                    }
-                    OverlayStateHub.bumpConfigVersion()
-                    if (playbackController.isClicking) {
-                        playbackController.pushTargetsToServiceAsync()
-                    }
-                }
-
                 override fun onTargetParamsChanged(refreshVisuals: Boolean) {
                     persistCurrentTargets()
                     if (refreshVisuals) {
@@ -297,6 +284,7 @@ class OverlayService : Service(), ControlBarView.Listener {
                 override val activeExecutionMode: ExecutionMode get() = this@OverlayService.activeExecutionMode
 
                 override fun onAnchorDragFinished(targetId: Int) {
+                    overlayWindowManager.showOrUpdateTunePanel(forceShow = false)
                     playbackController.syncTargetTriggerConfig()
                     if (playbackController.isClicking) {
                         playbackController.pushTargetsToServiceAsync()
@@ -426,6 +414,7 @@ class OverlayService : Service(), ControlBarView.Listener {
         connectionCollectJob = serviceScope.launch {
             ShizukuController.connectionState.collect { state ->
                 if (state == ShizukuConnectionState.CONNECTED) {
+                    OverlayCapturePrivacyHelper.reapplyAll()
                     anchorManager.syncHybridTouchFeedbackState(forcePush = true)
                     if (normalOverlayAttached) {
                         playbackController.syncTargetTriggerConfig(preArmNative = true)
@@ -583,6 +572,7 @@ class OverlayService : Service(), ControlBarView.Listener {
 
     private fun handleRefreshSettings() {
         val settings = ClickConfigStore.loadSettings(this)
+        OverlayCapturePrivacyHelper.setEnabled(settings.hideOverlayFromCapture)
         if (settings.authMode == ClickGlobalSettings.AUTH_MODE_ROOT && isCurrentlyForeground) {
             scheduleRootForegroundRemoval()
         } else if (settings.authMode != ClickGlobalSettings.AUTH_MODE_ROOT && !isCurrentlyForeground) {
