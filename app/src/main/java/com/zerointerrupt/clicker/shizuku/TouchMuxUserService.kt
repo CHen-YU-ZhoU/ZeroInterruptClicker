@@ -1688,7 +1688,11 @@ class TouchMuxUserService() : ITouchMuxService.Stub() {
             }
             val tx = SurfaceControl.Transaction()
             try {
+                val flag = resolveSkipScreenshotFlag()
+                val flagVal = if (skip) flag else 0
                 var applied = false
+
+                // Path 1: Android 12/13+ hidden Transaction.setSkipScreenshot(SurfaceControl, boolean)
                 try {
                     val setSkipMethod = SurfaceControl.Transaction::class.java.getDeclaredMethod(
                         "setSkipScreenshot",
@@ -1698,19 +1702,50 @@ class TouchMuxUserService() : ITouchMuxService.Stub() {
                     setSkipMethod.isAccessible = true
                     setSkipMethod.invoke(tx, sc, skip)
                     applied = true
-                } catch (_: NoSuchMethodException) {
-                    // Android 10–12 (or OEMs without setSkipScreenshot): fall back to setFlags()
+                } catch (_: Throwable) {
                 }
+
+                // Path 2: Transaction.setFlags(SurfaceControl, int, int)
                 if (!applied) {
-                    val flag = resolveSkipScreenshotFlag()
-                    val setFlagsMethod = SurfaceControl.Transaction::class.java.getDeclaredMethod(
-                        "setFlags",
-                        SurfaceControl::class.java,
-                        Int::class.javaPrimitiveType,
-                        Int::class.javaPrimitiveType
-                    )
-                    setFlagsMethod.isAccessible = true
-                    setFlagsMethod.invoke(tx, sc, if (skip) flag else 0, flag)
+                    try {
+                        val setFlagsMethod = SurfaceControl.Transaction::class.java.getDeclaredMethod(
+                            "setFlags",
+                            SurfaceControl::class.java,
+                            Int::class.javaPrimitiveType,
+                            Int::class.javaPrimitiveType
+                        )
+                        setFlagsMethod.isAccessible = true
+                        setFlagsMethod.invoke(tx, sc, flagVal, flag)
+                        applied = true
+                    } catch (_: Throwable) {
+                    }
+                }
+
+                // Path 3: Direct SurfaceControl.nativeSetFlags(long txNativeObj, long scNativeObj, int flags, int mask)
+                if (!applied) {
+                    val txNativeField = SurfaceControl.Transaction::class.java.getDeclaredField("mNativeObject")
+                    txNativeField.isAccessible = true
+                    val scNativeField = SurfaceControl::class.java.getDeclaredField("mNativeObject")
+                    scNativeField.isAccessible = true
+                    val txNativeObj = txNativeField.getLong(tx)
+                    val scNativeObj = scNativeField.getLong(sc)
+                    if (txNativeObj != 0L && scNativeObj != 0L) {
+                        val nativeSetFlags = SurfaceControl::class.java.getDeclaredMethod(
+                            "nativeSetFlags",
+                            Long::class.javaPrimitiveType,
+                            Long::class.javaPrimitiveType,
+                            Int::class.javaPrimitiveType,
+                            Int::class.javaPrimitiveType
+                        )
+                        nativeSetFlags.isAccessible = true
+                        nativeSetFlags.invoke(null, txNativeObj, scNativeObj, flagVal, flag)
+                        applied = true
+                    }
+                }
+
+                if (!applied) {
+                    Log.w(TAG, "setSurfaceSkipScreenshot(skip=$skip): no supported SurfaceControl API path")
+                    return false
                 }
                 tx.apply()
                 true

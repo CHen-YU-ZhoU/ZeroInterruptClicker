@@ -24,6 +24,19 @@ import com.zerointerrupt.clicker.shizuku.ShizukuController
 import kotlin.math.roundToInt
 
 /**
+ * Deterministic bottom-to-top WindowManager stacking order for all overlay windows:
+ * DISMISS < TUNE_PANEL (4) < CONTROL_BAR (3) < QUICK_TRIGGER (2) < SWIPE_CONNECTOR (1b) < ANCHOR (1a).
+ */
+internal enum class OverlayZLayer {
+    DISMISS,
+    TUNE_PANEL,
+    CONTROL_BAR,
+    QUICK_TRIGGER,
+    SWIPE_CONNECTOR,
+    ANCHOR
+}
+
+/**
  * Manages WindowManager overlay windows for the floating ControlBar (including morph/dock/drag
  * animations and zero-flicker window handoff) and the per-target inline tune panel.
  */
@@ -49,6 +62,8 @@ internal class OverlayWindowManager(
         fun onDragDismissOverlay()
         fun onTargetActionTypeChanged(target: ClickTarget)
         fun onTargetParamsChanged(refreshVisuals: Boolean)
+        fun onOverlayLayerAttached(layer: OverlayZLayer)
+        fun onOverlayTouchIdle()
     }
 
     var controlBarView: ControlBarView? = null
@@ -186,6 +201,7 @@ internal class OverlayWindowManager(
         controlBarView = bar
         controlBarLp = lp
         isBarCollapsed = false
+        host.onOverlayLayerAttached(OverlayZLayer.CONTROL_BAR)
         refreshControlBarState()
     }
 
@@ -199,9 +215,38 @@ internal class OverlayWindowManager(
         controlBarLp = null
     }
 
-    fun bringControlBarToFrontIfNeeded() {
+    fun hasActiveControlBarTouch(): Boolean = controlBarView?.hasActiveTouchGesture() == true
+
+    fun runWhenControlBarTouchIdle(onIdle: () -> Unit) {
+        val bar = controlBarView
+        if (bar == null || !bar.hasActiveTouchGesture()) {
+            onIdle()
+        } else {
+            bar.runWhenTouchIdle(onIdle)
+        }
+    }
+
+    fun hasActiveTunePanelTouchOrPopup(): Boolean =
+        tunePanelView?.let { it.hasActiveTouchGesture() || it.hasActivePopupOrKeyboard() } == true
+
+    fun bringTunePanelToFront() {
+        val panel = tunePanelView ?: return
+        val lp = tunePanelLp ?: return
+        if (!panel.isAttachedToWindow || panel.hasActiveTouchGesture() || panel.hasActivePopupOrKeyboard()) {
+            return
+        }
+        try {
+            windowManager.removeViewImmediate(panel)
+            windowManager.addView(panel, lp)
+            OverlayCapturePrivacyHelper.trackView(panel, "AnchorTunePanel")
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun bringControlBarToFront() {
         val bar = controlBarView ?: return
         val lp = controlBarLp ?: return
+        if (!bar.isAttachedToWindow || bar.hasActiveTouchGesture()) return
         try {
             windowManager.removeViewImmediate(bar)
             windowManager.addView(bar, lp)
@@ -421,6 +466,7 @@ internal class OverlayWindowManager(
             host.onControlBarLayoutChanged()
             scheduleAutoCollapse(IDLE_COLLAPSE_DELAY_MS)
         }
+        host.onOverlayTouchIdle()
     }
 
     private fun ensureControlBarDismissTargetAttached(): Boolean {
@@ -450,6 +496,7 @@ internal class OverlayWindowManager(
             OverlayCapturePrivacyHelper.trackView(view, "ControlBarDismiss")
             bottomDismissView = view
             bottomDismissLp = lp
+            host.onOverlayLayerAttached(OverlayZLayer.DISMISS)
             true
         } catch (_: Throwable) {
             false
@@ -463,13 +510,7 @@ internal class OverlayWindowManager(
         dismissCenterY = screenH - bottomMarginPx - circleSizePx * 0.5f
 
         val newlyAttached = ensureControlBarDismissTargetAttached()
-        if (newlyAttached) {
-            // Never remove/re-add ControlBarView during an active drag gesture,
-            // as WindowManager detachment cancels the ongoing touch stream.
-            if (controlBarView?.hasActiveTouchGesture() != true) {
-                bringControlBarToFrontIfNeeded()
-            }
-        } else {
+        if (!newlyAttached) {
             bottomDismissView?.updateColors(host.themeColors)
         }
 
@@ -779,6 +820,7 @@ internal class OverlayWindowManager(
                         } catch (_: Throwable) {
                         }
                     }
+                    host.onOverlayTouchIdle()
                 }
 
                 override fun onRequestKeyboardFocus(focusable: Boolean) {
@@ -849,6 +891,7 @@ internal class OverlayWindowManager(
         OverlayCapturePrivacyHelper.trackView(panel, "AnchorTunePanel")
         tunePanelView = panel
         tunePanelLp = lp
+        host.onOverlayLayerAttached(OverlayZLayer.TUNE_PANEL)
         refreshControlBarState()
     }
 
@@ -905,6 +948,7 @@ internal class OverlayWindowManager(
         newBar.syncWindowPosition(newLp.x, newLp.y)
         windowManager.addView(newBar, newLp)
         OverlayCapturePrivacyHelper.trackView(newBar, "ControlBarHandoff")
+        host.onOverlayLayerAttached(OverlayZLayer.CONTROL_BAR)
 
         val cleanupStale = Runnable {
             if (handoffStaleBar === oldBar) {

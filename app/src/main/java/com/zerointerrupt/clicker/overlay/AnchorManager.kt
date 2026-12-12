@@ -33,6 +33,8 @@ internal class AnchorManager(
         fun onAnchorTapped(targetId: Int)
         fun onLockModeChanged(locked: Boolean)
         fun persistCurrentTargets()
+        fun onSwipeConnectorLayerAttached()
+        fun onAnchorTouchEnded()
     }
 
     val targets = mutableListOf<ClickTarget>()
@@ -174,6 +176,7 @@ internal class AnchorManager(
             OverlayCapturePrivacyHelper.trackView(view, "SwipeConnectorOverlay")
             swipeConnectorView = view
             swipeConnectorLp = lp
+            host.onSwipeConnectorLayerAttached()
         } else {
             swipeConnectorLp?.let { lp ->
                 if (lp.alpha != windowAlpha) {
@@ -210,6 +213,45 @@ internal class AnchorManager(
         swipeConnectorLp = null
     }
 
+    fun hasActiveAnchorTouch(): Boolean =
+        anchorViews.values.any { it.hasActiveTouchGesture() } ||
+            endAnchorViews.values.any { it.hasActiveTouchGesture() }
+
+    fun bringSwipeConnectorToFront() {
+        val view = swipeConnectorView ?: return
+        val lp = swipeConnectorLp ?: return
+        if (!view.isAttachedToWindow) return
+        try {
+            windowManager.removeViewImmediate(view)
+            windowManager.addView(view, lp)
+            OverlayCapturePrivacyHelper.trackView(view, "SwipeConnectorOverlay")
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun bringAllAnchorsToFront() {
+        for ((id, view) in anchorViews) {
+            val lp = anchorLps[id] ?: continue
+            if (!view.isAttachedToWindow || view.hasActiveTouchGesture()) continue
+            try {
+                windowManager.removeViewImmediate(view)
+                windowManager.addView(view, lp)
+                OverlayCapturePrivacyHelper.trackView(view, "AnchorPoint#$id")
+            } catch (_: Throwable) {
+            }
+        }
+        for ((id, view) in endAnchorViews) {
+            val lp = endAnchorLps[id] ?: continue
+            if (!view.isAttachedToWindow || view.hasActiveTouchGesture()) continue
+            try {
+                windowManager.removeViewImmediate(view)
+                windowManager.addView(view, lp)
+                OverlayCapturePrivacyHelper.trackView(view, "EndAnchorPoint#$id")
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     fun attachAllAnchors() {
         if (!host.normalOverlayAttached || isLocked || shouldHideCurrentMacroOverlay()) return
         for (t in targets) {
@@ -237,7 +279,8 @@ internal class AnchorManager(
                 initialSizeScale = anchorSizeScale,
                 onDragMove = { id, isEnd, nx, ny -> handleAnchorDragMove(id, isEnd, nx, ny) },
                 onDragFinish = { id, _ -> handleAnchorDragFinish(id) },
-                onTap = { id, _ -> handleAnchorTap(id) }
+                onTap = { id, _ -> handleAnchorTap(id) },
+                onTouchEnded = { host.onAnchorTouchEnded() }
             )
             val lp = windowHelper.createBaseOverlayParams(
                 view.viewSizePx,
@@ -265,7 +308,8 @@ internal class AnchorManager(
                     initialSizeScale = anchorSizeScale,
                     onDragMove = { id, isEnd, nx, ny -> handleAnchorDragMove(id, isEnd, nx, ny) },
                     onDragFinish = { id, _ -> handleAnchorDragFinish(id) },
-                    onTap = { id, _ -> handleAnchorTap(id) }
+                    onTap = { id, _ -> handleAnchorTap(id) },
+                    onTouchEnded = { host.onAnchorTouchEnded() }
                 )
                 val endLp = windowHelper.createBaseOverlayParams(
                     endView.viewSizePx,

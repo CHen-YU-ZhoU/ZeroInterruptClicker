@@ -285,8 +285,14 @@ object RootMuxServerMain {
                 Array<String>::class.java
             )
             setExemptions.invoke(runtime, arrayOf("L"))
+            return
         } catch (t: Throwable) {
-            Log.w(TAG, "Hidden API exemption notice: ${t.message}")
+            Log.w(TAG, "VMRuntime hidden API exemption fallback: ${t.message}")
+        }
+        try {
+            org.lsposed.hiddenapibypass.HiddenApiBypass.addHiddenApiExemptions("L")
+        } catch (t: Throwable) {
+            Log.w(TAG, "HiddenApiBypass fallback notice: ${t.message}")
         }
     }
 }

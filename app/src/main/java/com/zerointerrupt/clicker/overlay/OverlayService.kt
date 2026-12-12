@@ -119,6 +119,7 @@ class OverlayService : Service(), ControlBarView.Listener {
     private var normalOverlayAttached: Boolean = false
     private var isOverlayFrozen: Boolean = false
     private var resumeOverlayAfterRecord: Boolean = false
+    private var pendingZOrderFromLayer: OverlayZLayer? = null
 
     private var activePresetId: String = ""
     private var activeExecutionMode: ExecutionMode = ExecutionMode.CONCURRENT
@@ -255,7 +256,6 @@ class OverlayService : Service(), ControlBarView.Listener {
                     anchorManager.attachSingleAnchor(target)
                     persistCurrentTargets()
                     anchorManager.refreshAnchorVisuals()
-                    overlayWindowManager.bringControlBarToFrontIfNeeded()
                     if (playbackController.isClicking) {
                         playbackController.pushTargetsToServiceAsync()
                     }
@@ -269,6 +269,14 @@ class OverlayService : Service(), ControlBarView.Listener {
                     if (playbackController.isClicking) {
                         playbackController.pushTargetsToServiceAsync()
                     }
+                }
+
+                override fun onOverlayLayerAttached(layer: OverlayZLayer) {
+                    enforceOverlayZOrder(layer)
+                }
+
+                override fun onOverlayTouchIdle() {
+                    flushPendingZOrder()
                 }
             }
         )
@@ -302,6 +310,14 @@ class OverlayService : Service(), ControlBarView.Listener {
 
                 override fun persistCurrentTargets() {
                     this@OverlayService.persistCurrentTargets()
+                }
+
+                override fun onSwipeConnectorLayerAttached() {
+                    enforceOverlayZOrder(OverlayZLayer.SWIPE_CONNECTOR)
+                }
+
+                override fun onAnchorTouchEnded() {
+                    flushPendingZOrder()
                 }
             }
         ).apply {
@@ -375,7 +391,10 @@ class OverlayService : Service(), ControlBarView.Listener {
             windowManager = windowManager,
             colors = themeColors,
             onTapPreset = { presetId -> playbackController.handleQuickTriggerTap(presetId) },
-            onDestroyedPreset = { presetId -> playbackController.handleQuickTriggerDestroyed(presetId) }
+            onDestroyedPreset = { presetId -> playbackController.handleQuickTriggerDestroyed(presetId) },
+            onDismissLayerAttached = { enforceOverlayZOrder(OverlayZLayer.DISMISS) },
+            onQuickTriggerAttached = { enforceOverlayZOrder(OverlayZLayer.QUICK_TRIGGER) },
+            onTouchEnded = { flushPendingZOrder() }
         )
         try {
             ContextCompat.registerReceiver(
@@ -870,6 +889,56 @@ class OverlayService : Service(), ControlBarView.Listener {
         playbackController.syncTargetTriggerConfig()
     }
 
+    private fun enforceOverlayZOrder(attachedLayer: OverlayZLayer) {
+        // Fixed bottom-to-top stacking order:
+        // DISMISS (0) < TUNE_PANEL (4) < CONTROL_BAR (3) < QUICK_TRIGGER (2) < SWIPE_CONNECTOR (1b) < ANCHOR (1a)
+        if (attachedLayer == OverlayZLayer.ANCHOR) return
+
+        val blockedByControlBar = attachedLayer.ordinal < OverlayZLayer.CONTROL_BAR.ordinal &&
+            overlayWindowManager.hasActiveControlBarTouch()
+        val blocked =
+            (attachedLayer.ordinal < OverlayZLayer.TUNE_PANEL.ordinal &&
+                overlayWindowManager.hasActiveTunePanelTouchOrPopup()) ||
+            blockedByControlBar ||
+            (attachedLayer.ordinal < OverlayZLayer.QUICK_TRIGGER.ordinal &&
+                quickTriggerManager?.hasActiveTouchGesture() == true) ||
+            (attachedLayer.ordinal < OverlayZLayer.ANCHOR.ordinal &&
+                anchorManager.hasActiveAnchorTouch())
+
+        if (blocked) {
+            val cur = pendingZOrderFromLayer
+            if (cur == null || attachedLayer.ordinal < cur.ordinal) {
+                pendingZOrderFromLayer = attachedLayer
+            }
+            if (blockedByControlBar) {
+                overlayWindowManager.runWhenControlBarTouchIdle { flushPendingZOrder() }
+            }
+            return
+        }
+
+        if (attachedLayer.ordinal < OverlayZLayer.TUNE_PANEL.ordinal) {
+            overlayWindowManager.bringTunePanelToFront()
+        }
+        if (attachedLayer.ordinal < OverlayZLayer.CONTROL_BAR.ordinal) {
+            overlayWindowManager.bringControlBarToFront()
+        }
+        if (attachedLayer.ordinal < OverlayZLayer.QUICK_TRIGGER.ordinal) {
+            quickTriggerManager?.bringAllToFront()
+        }
+        if (attachedLayer.ordinal < OverlayZLayer.SWIPE_CONNECTOR.ordinal) {
+            anchorManager.bringSwipeConnectorToFront()
+        }
+        if (attachedLayer.ordinal < OverlayZLayer.ANCHOR.ordinal) {
+            anchorManager.bringAllAnchorsToFront()
+        }
+    }
+
+    private fun flushPendingZOrder() {
+        val pending = pendingZOrderFromLayer ?: return
+        pendingZOrderFromLayer = null
+        enforceOverlayZOrder(pending)
+    }
+
     private fun ensureNormalOverlayAttached() {
         if (normalOverlayAttached) return
         normalOverlayAttached = true
@@ -878,9 +947,9 @@ class OverlayService : Service(), ControlBarView.Listener {
         lastAutoLockOnStart = settings.autoLockOnStart
         anchorManager.showMacroTrajectoriesPref = settings.showMacroTrajectories
         loadInitialTargets()
+        overlayWindowManager.attachControlBar()
         anchorManager.syncSwipeConnectorLayer()
         anchorManager.attachAllAnchors()
-        overlayWindowManager.attachControlBar()
         OverlayStateHub.setOverlayVisible(this, true)
         playbackController.syncTargetTriggerConfig(preArmNative = true)
         overlayWindowManager.scheduleAutoCollapse(OverlayWindowManager.IDLE_COLLAPSE_DELAY_MS)

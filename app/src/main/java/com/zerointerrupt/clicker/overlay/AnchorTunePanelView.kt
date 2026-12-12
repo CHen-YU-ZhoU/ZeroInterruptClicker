@@ -17,6 +17,7 @@ import android.view.ViewConfiguration
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.ScrollView
@@ -90,9 +91,11 @@ internal class AnchorTunePanelView(
     private var startLpX: Int = 0
     private var startLpY: Int = 0
     private var isDraggingHeader: Boolean = false
+    private var isTouchDownOnHeader: Boolean = false
 
     private var activeEditField: EditField? = null
 
+    private val dragHandleZone: FrameLayout
     private val headerBar: LinearLayout
     private val dragPillView: View
     private val titleTv: TextView
@@ -155,23 +158,30 @@ internal class AnchorTunePanelView(
         orientation = VERTICAL
         val hPad = (12f * d).roundToInt()
         val vPad = (10f * d).roundToInt()
-        setPadding(hPad, (6f * d).roundToInt(), hPad, vPad)
+        setPadding(0, 0, 0, vPad)
         HighRefreshRateHelper.applyHighFrameRateCategory(this)
 
-        // Centered subtle drag handle pill
-        dragPillView = View(this.context).apply {
-            layoutParams = LayoutParams((32f * d).roundToInt(), (3.5f * d).roundToInt()).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                bottomMargin = (6f * d).roundToInt()
-            }
+        // Generous full-width touch zone at the very top (y=0..26dp) so the drag handle has zero dead area
+        dragHandleZone = FrameLayout(this.context).apply {
+            isClickable = true
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, (26f * d).roundToInt())
+            setPadding(hPad, (8f * d).roundToInt(), hPad, (4f * d).roundToInt())
         }
-        addView(dragPillView)
+        dragPillView = View(this.context).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                (44f * d).roundToInt(),
+                (4.5f * d).roundToInt(),
+                Gravity.CENTER
+            )
+        }
+        dragHandleZone.addView(dragPillView)
+        addView(dragHandleZone)
 
-        // Draggable header bar
+        // Draggable header bar spanning full width right underneath the drag handle zone
         headerBar = LinearLayout(this.context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, (2f * d).roundToInt(), 0, (6f * d).roundToInt())
+            setPadding(hPad, (2f * d).roundToInt(), hPad, (6f * d).roundToInt())
         }
         titleTv = TextView(this.context).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
@@ -195,15 +205,18 @@ internal class AnchorTunePanelView(
         headerBar.addView(doneBtn)
         addView(headerBar)
 
-        // Make drag pill + header bar draggable
-        attachHeaderDragTouch(dragPillView)
-        attachHeaderDragTouch(headerBar)
-        attachHeaderDragTouch(titleTv)
+        // Make entire top drag zone + header bar draggable (tighter slop on dedicated drag handle)
+        val handleSlop = minOf(touchSlop, 5f * d)
+        attachHeaderDragTouch(dragHandleZone, handleSlop)
+        attachHeaderDragTouch(dragPillView, handleSlop)
+        attachHeaderDragTouch(headerBar, touchSlop)
+        attachHeaderDragTouch(titleTv, touchSlop)
 
         // Scrollable compact body
         bodyScroll = CappedScrollView(this.context, (340f * d).roundToInt()).apply {
             isVerticalScrollBarEnabled = true
             overScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS
+            setPadding(hPad, 0, hPad, 0)
         }
         bodyCol = LinearLayout(this.context).apply {
             orientation = VERTICAL
@@ -393,6 +406,10 @@ internal class AnchorTunePanelView(
         currentLpY = lpY
     }
 
+    fun hasActiveTouchGesture(): Boolean = isTouchDownOnHeader || isDraggingHeader
+
+    fun hasActivePopupOrKeyboard(): Boolean = activePopup != null || activeEditField != null
+
     fun updateMaxHeightForScreen(screenHeightPx: Int) {
         val headerReservePx = (64f * d).roundToInt()
         val maxBodyPx = ((screenHeightPx * 0.66f).roundToInt() - headerReservePx)
@@ -414,7 +431,7 @@ internal class AnchorTunePanelView(
         dragPillView.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = 4f * d
-            setColor(ColorUtils.setAlphaComponent(newColors.onSurfaceVariant, 120))
+            setColor(ColorUtils.setAlphaComponent(newColors.onSurfaceVariant, 150))
         }
         titleTv.setTextColor(newColors.onSurface)
 
@@ -871,21 +888,23 @@ internal class AnchorTunePanelView(
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun attachHeaderDragTouch(handleView: View) {
+    private fun attachHeaderDragTouch(handleView: View, dragSlopPx: Float) {
         handleView.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    isTouchDownOnHeader = true
                     downRawX = event.rawX
                     downRawY = event.rawY
                     startLpX = currentLpX
                     startLpY = currentLpY
                     isDraggingHeader = false
+                    dragPillView.animate().scaleX(1.16f).scaleY(1.15f).setDuration(90L).start()
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - downRawX
                     val dy = event.rawY - downRawY
-                    if (!isDraggingHeader && hypot(dx.toDouble(), dy.toDouble()) >= touchSlop) {
+                    if (!isDraggingHeader && hypot(dx.toDouble(), dy.toDouble()) >= dragSlopPx) {
                         isDraggingHeader = true
                         dismissActivePopup()
                         callbacks.onDragStart()
@@ -900,6 +919,8 @@ internal class AnchorTunePanelView(
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    isTouchDownOnHeader = false
+                    dragPillView.animate().scaleX(1f).scaleY(1f).setDuration(110L).start()
                     if (isDraggingHeader) {
                         isDraggingHeader = false
                         callbacks.onDragEnd()
