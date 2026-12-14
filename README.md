@@ -1,5 +1,9 @@
 # 零断触连点器 (ZeroInterruptClicker)
 
+> [!WARNING]
+> **项目状态：不再维护（Unmaintained / Archived）**
+> 本项目已停止维护与更新，不再处理 Issue / PR。如需下载稳定可用版本，请直接使用 **[v2.5.4](https://github.com/CHen-YU-ZhoU/ZeroInterruptClicker/releases/tag/v2.5.4)**；本仓库源码现已采用 **MIT License** 开源，欢迎自行 Fork 与二次开发。
+
 面向 Android 手游与平板多指交互场景设计的 **硬件级零断触自动化连点工具**。基于 **Shizuku 特权服务 + Native C++ `TouchMux` (`/dev/uinput` 多点触控硬件合流)** 架构，结合 **Material Design 3（Material You 动态取色 + 日夜自适应）** 主界面与**三态可折叠贴边悬浮胶囊**，实现左手摇杆持续移动、右手视野滑动与自动连点并发注入互不打断。
 
 > [!NOTE]
@@ -62,6 +66,12 @@ flowchart LR
 # 编译 Debug 与 Release APK
 ./gradlew :app:assembleDebug :app:assembleRelease
 ```
+
+---
+
+## 开源协议
+
+本项目采用 [MIT License](LICENSE) 开源协议。
 
 ---
 
