@@ -31,8 +31,7 @@ class AnchorPointView(
     initialSizeScale: Float = 1.0f,
     private val onDragMove: (targetId: Int, isEnd: Boolean, newLpX: Int, newLpY: Int) -> Unit,
     private val onDragFinish: (targetId: Int, isEnd: Boolean) -> Unit,
-    private val onTap: (targetId: Int, isEnd: Boolean) -> Unit,
-    private val onTouchEnded: () -> Unit = {}
+    private val onTap: (targetId: Int, isEnd: Boolean) -> Unit
 ) : View(context) {
 
     var sizeScale: Float = initialSizeScale.coerceIn(0.60f, 1.50f)
@@ -65,7 +64,6 @@ class AnchorPointView(
     private var currentLpX = 0
     private var currentLpY = 0
     private var isDragging = false
-    private var isTouchActive = false
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -120,14 +118,6 @@ class AnchorPointView(
     fun syncWindowPosition(lpX: Int, lpY: Int) {
         currentLpX = lpX
         currentLpY = lpY
-    }
-
-    fun hasActiveTouchGesture(): Boolean = isTouchActive || isDragging
-
-    override fun onDetachedFromWindow() {
-        isTouchActive = false
-        isDragging = false
-        super.onDetachedFromWindow()
     }
 
     fun updateSizeScale(scale: Float): Boolean {
@@ -271,7 +261,6 @@ class AnchorPointView(
         if (locked) return false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                isTouchActive = true
                 downRawX = event.rawX
                 downRawY = event.rawY
                 startLpX = currentLpX
@@ -298,16 +287,13 @@ class AnchorPointView(
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                val wasDragging = isDragging
-                isTouchActive = false
-                isDragging = false
                 isPressed = false
-                if (wasDragging) {
+                if (isDragging) {
                     onDragFinish(targetId, isEndHandle)
                 } else if (event.actionMasked == MotionEvent.ACTION_UP) {
                     onTap(targetId, isEndHandle)
                 }
-                onTouchEnded()
+                isDragging = false
                 return true
             }
         }

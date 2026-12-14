@@ -50,10 +50,7 @@ class PresetTriggerOverlayManager(
     private val windowManager: WindowManager,
     private var colors: OverlayThemeColors,
     private val onTapPreset: (presetId: String) -> Unit,
-    private val onDestroyedPreset: (presetId: String) -> Unit,
-    private val onDismissLayerAttached: () -> Unit = {},
-    private val onQuickTriggerAttached: () -> Unit = {},
-    private val onTouchEnded: () -> Unit = {}
+    private val onDestroyedPreset: (presetId: String) -> Unit
 ) {
     private data class Entry(
         val presetId: String,
@@ -92,20 +89,6 @@ class PresetTriggerOverlayManager(
     fun hasAny(): Boolean = entries.isNotEmpty()
 
     fun activePresetIds(): Set<String> = entries.keys.toSet()
-
-    fun hasActiveTouchGesture(): Boolean = entries.values.any { it.view.hasActiveTouchGesture() }
-
-    fun bringAllToFront() {
-        for (entry in entries.values) {
-            if (!entry.view.isAttachedToWindow || entry.view.hasActiveTouchGesture()) continue
-            try {
-                windowManager.removeViewImmediate(entry.view)
-                windowManager.addView(entry.view, entry.lp)
-                OverlayCapturePrivacyHelper.trackView(entry.view, "QuickTriggerBubble:${entry.presetId}")
-            } catch (_: Throwable) {
-            }
-        }
-    }
 
     fun showOrUpdate(preset: ClickPreset, config: PresetQuickTriggerConfig) {
         val existing = entries[preset.id]
@@ -149,8 +132,7 @@ class PresetTriggerOverlayManager(
                     hideDismissTarget(animated = true, dismissed = false)
                     persistEntryPosition(preset.id, finalX, finalY)
                 }
-            },
-            onTouchEnded = { onTouchEnded() }
+            }
         )
 
         val estW = view.estimatedWidthPx()
@@ -183,7 +165,6 @@ class PresetTriggerOverlayManager(
                 pendingY = lp.y
             )
             entries[preset.id] = entry
-            onQuickTriggerAttached()
             view.scaleX = 0.72f
             view.scaleY = 0.72f
             view.alpha = 0f
@@ -556,7 +537,6 @@ class PresetTriggerOverlayManager(
             OverlayCapturePrivacyHelper.trackView(view, "QuickTriggerDismiss")
             dismissOverlayView = view
             dismissOverlayLp = lp
-            onDismissLayerAttached()
         } catch (_: Throwable) {
         }
     }
@@ -1003,8 +983,7 @@ private class PresetTriggerBubbleView(
     private val onTap: () -> Unit,
     private val onDragStarted: () -> Unit,
     private val onDragMove: (rawLpX: Int, rawLpY: Int, currentlyArmed: Boolean) -> Boolean,
-    private val onDragEnded: (finalX: Int, finalY: Int, shouldDestroy: Boolean) -> Unit,
-    private val onTouchEnded: () -> Unit = {}
+    private val onDragEnded: (finalX: Int, finalY: Int, shouldDestroy: Boolean) -> Unit
 ) : FrameLayout(initialColors.themedContext) {
 
     private val density = context.resources.displayMetrics.density
@@ -1026,7 +1005,6 @@ private class PresetTriggerBubbleView(
     private var startLpX: Int = 0
     private var startLpY: Int = 0
     private var isDragging: Boolean = false
-    private var isTouchActive: Boolean = false
 
     init {
         clipChildren = false
@@ -1062,14 +1040,6 @@ private class PresetTriggerBubbleView(
     fun syncWindowPosition(x: Int, y: Int) {
         currentLpX = x
         currentLpY = y
-    }
-
-    fun hasActiveTouchGesture(): Boolean = isTouchActive || isDragging
-
-    override fun onDetachedFromWindow() {
-        isTouchActive = false
-        isDragging = false
-        super.onDetachedFromWindow()
     }
 
     fun estimatedHeightPx(): Int = (config.sizeDp * density).roundToInt()
@@ -1188,7 +1158,6 @@ private class PresetTriggerBubbleView(
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                isTouchActive = true
                 downRawX = event.rawX
                 downRawY = event.rawY
                 startLpX = currentLpX
@@ -1230,14 +1199,11 @@ private class PresetTriggerBubbleView(
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 val cancelled = event.actionMasked == MotionEvent.ACTION_CANCEL
-                val wasDragging = isDragging
-                isTouchActive = false
-                isDragging = false
-                if (!wasDragging && !cancelled) {
+                if (!isDragging && !cancelled) {
                     animate().scaleX(1f).scaleY(1f).setDuration(110L).start()
                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     onTap()
-                } else if (wasDragging) {
+                } else if (isDragging) {
                     val shouldDestroy = !cancelled && isDismissArmed
                     if (shouldDestroy) {
                         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
@@ -1250,7 +1216,7 @@ private class PresetTriggerBubbleView(
                     isDismissArmed = false
                     animate().scaleX(1f).scaleY(1f).setDuration(110L).start()
                 }
-                onTouchEnded()
+                isDragging = false
                 return true
             }
         }

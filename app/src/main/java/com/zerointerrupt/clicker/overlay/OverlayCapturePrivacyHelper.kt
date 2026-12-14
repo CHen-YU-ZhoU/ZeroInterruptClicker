@@ -42,10 +42,8 @@ object OverlayCapturePrivacyHelper {
     private var privacyEnabled: Boolean = false
     private var hiddenApiInitialized: Boolean = false
     private var cachedGetViewRootImpl: Method? = null
-    private var cachedScNativeObjectField: Field? = null
-    private var cachedScNativeHandleField: Field? = null
-    private var cachedScLayerIdMethod: Method? = null
-    private var scNativeFieldsLookedUp: Boolean = false
+    private var cachedGetSurfaceControl: Method? = null
+    private var cachedSurfaceControlField: Field? = null
     private var loggedReflectionError: Boolean = false
     private var loggedApplyResult: Boolean? = null
 
@@ -170,11 +168,6 @@ object OverlayCapturePrivacyHelper {
                 syncViewSurface(view, info, force = false)
             }
         }, 120L)
-        view.postDelayed({
-            if (view.isAttachedToWindow) {
-                syncViewSurface(view, info, force = false)
-            }
-        }, 380L)
     }
 
     private fun syncViewSurface(view: View, info: TrackedWindow, force: Boolean) {
@@ -182,10 +175,10 @@ object OverlayCapturePrivacyHelper {
         if (!wantSkip && !info.wasEverMarkedHidden && !force) return
         if (!ShizukuController.isServiceConnected()) return
 
-        val controls = extractSurfaceControls(view)
-        if (controls.isEmpty()) return
+        val sc = extractSurfaceControl(view) ?: return
+        if (!sc.isValid) return
 
-        val scKey = controls.joinToString("|") { surfaceNativeKey(it) }
+        val scKey = "${System.identityHashCode(sc)}:${sc}"
         if (!force && info.lastAppliedScKey == scKey && info.lastAppliedSkip == wantSkip) {
             return
         }
@@ -196,49 +189,24 @@ object OverlayCapturePrivacyHelper {
             info.wasEverMarkedHidden = true
         }
 
-        var remaining = controls.size
-        var anySuccess = false
-        var allSuccess = true
-        val lock = Any()
-
-        for (sc in controls) {
-            ShizukuController.setSurfaceSkipScreenshotAsync(sc, wantSkip) { ok ->
-                var finished = false
-                var finalAnyOk = false
-                var finalAllOk = false
-                synchronized(lock) {
-                    if (ok) anySuccess = true else allSuccess = false
-                    remaining -= 1
-                    if (remaining <= 0) {
-                        finished = true
-                        finalAnyOk = anySuccess
-                        finalAllOk = allSuccess
+        ShizukuController.setSurfaceSkipScreenshotAsync(sc, wantSkip) { ok ->
+            if (!ok) {
+                // Allow retry on next layout/reapply if SurfaceControl wasn't ready or IPC failed
+                mainHandler.post {
+                    if (info.lastAppliedScKey == scKey && info.lastAppliedSkip == wantSkip) {
+                        info.lastAppliedScKey = null
                     }
                 }
-                if (!finished) return@setSurfaceSkipScreenshotAsync
-
-                if (!finalAllOk) {
-                    // Allow retry on next layout/reapply if any layer wasn't ready or IPC failed
-                    mainHandler.post {
-                        if (info.lastAppliedScKey == scKey && info.lastAppliedSkip == wantSkip) {
-                            info.lastAppliedScKey = null
-                        }
-                    }
-                }
-                if (loggedApplyResult != finalAnyOk) {
-                    loggedApplyResult = finalAnyOk
-                    if (finalAnyOk) {
-                        AppLogStore.i(
-                            "PRIVACY",
-                            if (wantSkip) {
-                                "录屏隐身已生效 (${info.tag}, layers=${controls.size})"
-                            } else {
-                                "录屏隐身已关闭 (${info.tag})"
-                            }
-                        )
-                    } else if (wantSkip) {
-                        AppLogStore.w("PRIVACY", "录屏隐身写入未成功 (${info.tag})，请确认已使用 Root 通道")
-                    }
+            }
+            if (loggedApplyResult != ok) {
+                loggedApplyResult = ok
+                if (ok) {
+                    AppLogStore.i(
+                        "PRIVACY",
+                        if (wantSkip) "录屏隐身已生效 (${info.tag})" else "录屏隐身已关闭 (${info.tag})"
+                    )
+                } else if (wantSkip) {
+                    AppLogStore.w("PRIVACY", "录屏隐身写入未成功 (${info.tag})，请确认已使用 Root 通道")
                 }
             }
         }
@@ -249,134 +217,55 @@ object OverlayCapturePrivacyHelper {
         hiddenApiInitialized = true
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try {
-                HiddenApiBypass.addHiddenApiExemptions("Landroid/view/", "Landroid/graphics/")
+                HiddenApiBypass.addHiddenApiExemptions("Landroid/view/")
             } catch (t: Throwable) {
                 AppLogStore.w("PRIVACY", "HiddenApiBypass 初始化提示: ${t.message}")
             }
         }
     }
 
-    private fun extractSurfaceControls(view: View): List<SurfaceControl> {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return emptyList()
+    private fun extractSurfaceControl(view: View): SurfaceControl? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         ensureHiddenApiExempted()
-        val result = ArrayList<SurfaceControl>(2)
-        val seenKeys = HashSet<String>(4)
+        return try {
+            val viewRoot: Any = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                view.rootSurfaceControl ?: invokeGetViewRootImpl(view)
+            } else {
+                invokeGetViewRootImpl(view)
+            } ?: return null
 
-        fun collectIfValid(candidate: Any?) {
-            val sc = candidate as? SurfaceControl ?: return
-            if (!sc.isValid) return
-            val key = surfaceNativeKey(sc)
-            if (seenKeys.add(key)) {
-                result.add(sc)
-            }
-        }
+            val cls = viewRoot.javaClass
+            val getter = cachedGetSurfaceControl?.takeIf { it.declaringClass.isAssignableFrom(cls) }
+                ?: run {
+                    try {
+                        cls.getDeclaredMethod("getSurfaceControl").apply { isAccessible = true }
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }.also { if (it != null) cachedGetSurfaceControl = it }
 
-        try {
-            val roots = ArrayList<Any>(2)
-            invokeGetViewRootImpl(view)?.let { roots.add(it) }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                view.rootSurfaceControl?.let { rsc ->
-                    if (roots.none { it === rsc }) {
-                        roots.add(rsc)
-                    }
-                }
+            if (getter != null) {
+                val res = getter.invoke(viewRoot) as? SurfaceControl
+                if (res != null && res.isValid) return res
             }
-            for (root in roots) {
-                // 1. Primary window SurfaceControl (mSurfaceControl / getSurfaceControl)
-                findMethodInHierarchy(root.javaClass, "getSurfaceControl")?.let { m ->
+
+            val field = cachedSurfaceControlField?.takeIf { it.declaringClass.isAssignableFrom(cls) }
+                ?: run {
                     try {
-                        collectIfValid(m.invoke(root))
+                        cls.getDeclaredField("mSurfaceControl").apply { isAccessible = true }
                     } catch (_: Throwable) {
+                        null
                     }
-                }
-                findFieldInHierarchy(root.javaClass, "mSurfaceControl")?.let { f ->
-                    try {
-                        collectIfValid(f.get(root))
-                    } catch (_: Throwable) {
-                    }
-                }
-                // 2. Android 11/12/13+ BLAST child buffer layer (mBlastSurfaceControl / mBlastBufferQueue)
-                findFieldInHierarchy(root.javaClass, "mBlastSurfaceControl")?.let { f ->
-                    try {
-                        collectIfValid(f.get(root))
-                    } catch (_: Throwable) {
-                    }
-                }
-                findFieldInHierarchy(root.javaClass, "mBlastBufferQueue")?.let { f ->
-                    try {
-                        val bbq = f.get(root)
-                        if (bbq != null) {
-                            findMethodInHierarchy(bbq.javaClass, "getSurfaceControl")?.let { m ->
-                                collectIfValid(m.invoke(bbq))
-                            }
-                            findFieldInHierarchy(bbq.javaClass, "mSurfaceControl")?.let { sf ->
-                                collectIfValid(sf.get(bbq))
-                            }
-                        }
-                    } catch (_: Throwable) {
-                    }
-                }
-            }
+                }.also { if (it != null) cachedSurfaceControlField = it }
+
+            (field?.get(viewRoot) as? SurfaceControl)?.takeIf { it.isValid }
         } catch (t: Throwable) {
             if (!loggedReflectionError) {
                 loggedReflectionError = true
                 AppLogStore.w("PRIVACY", "获取悬浮窗 SurfaceControl 失败: ${t.message}")
             }
+            null
         }
-        return result
-    }
-
-    private fun surfaceNativeKey(sc: SurfaceControl): String {
-        if (!scNativeFieldsLookedUp) {
-            scNativeFieldsLookedUp = true
-            cachedScNativeObjectField = findFieldInHierarchy(SurfaceControl::class.java, "mNativeObject")
-            cachedScNativeHandleField = findFieldInHierarchy(SurfaceControl::class.java, "mNativeHandle")
-            cachedScLayerIdMethod = findMethodInHierarchy(SurfaceControl::class.java, "getLayerId")
-        }
-        val nativeObj = try {
-            cachedScNativeObjectField?.getLong(sc) ?: 0L
-        } catch (_: Throwable) {
-            0L
-        }
-        val nativeHandle = try {
-            cachedScNativeHandleField?.getLong(sc) ?: 0L
-        } catch (_: Throwable) {
-            0L
-        }
-        val layerId = try {
-            (cachedScLayerIdMethod?.invoke(sc) as? Int) ?: -1
-        } catch (_: Throwable) {
-            -1
-        }
-        return if (nativeObj != 0L || nativeHandle != 0L || layerId >= 0) {
-            "n=$nativeObj:h=$nativeHandle:l=$layerId"
-        } else {
-            "id=${System.identityHashCode(sc)}:$sc"
-        }
-    }
-
-    private fun findMethodInHierarchy(clazz: Class<*>, name: String): Method? {
-        var cur: Class<*>? = clazz
-        while (cur != null && cur != Any::class.java) {
-            try {
-                return cur.getDeclaredMethod(name).apply { isAccessible = true }
-            } catch (_: Throwable) {
-                cur = cur.superclass
-            }
-        }
-        return null
-    }
-
-    private fun findFieldInHierarchy(clazz: Class<*>, name: String): Field? {
-        var cur: Class<*>? = clazz
-        while (cur != null && cur != Any::class.java) {
-            try {
-                return cur.getDeclaredField(name).apply { isAccessible = true }
-            } catch (_: Throwable) {
-                cur = cur.superclass
-            }
-        }
-        return null
     }
 
     private fun invokeGetViewRootImpl(view: View): Any? {

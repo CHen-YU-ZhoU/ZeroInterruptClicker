@@ -101,39 +101,6 @@ fun LogsTab(
         )
     )
 
-    val headerSearchButton: @Composable () -> Unit = {
-        val activeSearch = searchExpanded || searchQuery.isNotBlank()
-        FilledTonalIconButton(
-            onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                if (searchExpanded) {
-                    searchExpanded = false
-                    searchQuery = ""
-                } else {
-                    searchExpanded = true
-                }
-            },
-            colors = if (activeSearch) {
-                IconButtonDefaults.filledTonalIconButtonColors(
-                    containerColor = cs.primary,
-                    contentColor = cs.onPrimary
-                )
-            } else {
-                IconButtonDefaults.filledTonalIconButtonColors(
-                    containerColor = cs.secondaryContainer,
-                    contentColor = cs.onSecondaryContainer
-                )
-            },
-            modifier = Modifier.size(34.dp)
-        ) {
-            Icon(
-                imageVector = if (searchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
-                contentDescription = if (searchExpanded) "关闭搜索" else "搜索日志",
-                modifier = Modifier.size(18.dp)
-            )
-        }
-    }
-
     val filterItems: List<Pair<Int?, String>> = remember {
         listOf(
             null to "全部",
@@ -153,35 +120,71 @@ fun LogsTab(
         ) {
             Spacer(Modifier.height(64.dp))
 
-            // Top filter pills row (search button sits in top header next to overflow menu, matching PresetsTab)
+            // Top filter pills + search button row (consistent with reference video & ZeroInterruptPiano)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                filterItems.forEach { (code, label) ->
-                    val selected = filterLevelCode == code
-                    Surface(
-                        shape = CircleShape,
-                        color = if (selected) cs.primary else cs.surfaceContainerHigh,
-                        contentColor = if (selected) cs.onPrimary else cs.onSurfaceVariant,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                filterLevelCode = code
-                            }
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                        )
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    filterItems.forEach { (code, label) ->
+                        val selected = filterLevelCode == code
+                        Surface(
+                            shape = CircleShape,
+                            color = if (selected) cs.primary else cs.surfaceContainerHigh,
+                            contentColor = if (selected) cs.onPrimary else cs.onSurfaceVariant,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    filterLevelCode = code
+                                }
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                            )
+                        }
                     }
+                }
+
+                FilledTonalIconButton(
+                    onClick = {
+                        if (searchExpanded) {
+                            searchExpanded = false
+                            searchQuery = ""
+                        } else {
+                            searchExpanded = true
+                        }
+                    },
+                    colors = if (searchExpanded || searchQuery.isNotBlank()) {
+                        IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = cs.primary,
+                            contentColor = cs.onPrimary
+                        )
+                    } else {
+                        IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = cs.secondaryContainer,
+                            contentColor = cs.onSecondaryContainer
+                        )
+                    },
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        imageVector = if (searchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
+                        contentDescription = "搜索日志",
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
 
@@ -279,7 +282,6 @@ fun LogsTab(
         StickyBlurredPageHeader(
             title = "日志",
             menuActions = menuActions,
-            trailingAction = headerSearchButton,
             modifier = Modifier.align(Alignment.TopCenter)
         )
     }
